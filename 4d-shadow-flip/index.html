@@ -1,0 +1,1884 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>4D回転で裏返る影</title>
+  <link rel="icon" href="data:,">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg-inner: #0B1026;
+      --bg-mid: #070B1A;
+      --bg-outer: #05070F;
+      --panel-bg: rgba(8, 13, 30, 0.76);
+      --panel-border: rgba(142, 178, 240, 0.18);
+      --panel-highlight: rgba(214, 230, 255, 0.08);
+      --well-bg: rgba(5, 8, 20, 0.52);
+      --well-border: rgba(142, 178, 240, 0.12);
+      --divider: rgba(142, 178, 240, 0.14);
+      --text-primary: #eef4ff;
+      --text-secondary: rgba(190, 208, 238, 0.8);
+      --text-muted: rgba(168, 188, 222, 0.7);
+      --accent: #59C2FF;
+      --accent-soft: rgba(89, 194, 255, 0.2);
+      --accent-border: rgba(89, 194, 255, 0.62);
+      --w-neg: #59C2FF;
+      --w-zero: #E8E4D8;
+      --w-pos: #FFB454;
+      --btn-bg: rgba(20, 32, 64, 0.7);
+      --btn-bg-hover: rgba(32, 50, 96, 0.84);
+      --btn-border: rgba(148, 182, 242, 0.22);
+      --font-sans: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "Menlo", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", monospace;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      background-color: var(--bg-outer);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    #view-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      background: radial-gradient(circle at 50% 50%, var(--bg-inner) 0%, var(--bg-mid) 56%, var(--bg-outer) 100%);
+    }
+
+    #view-container canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding:
+        max(16px, env(safe-area-inset-top))
+        max(16px, env(safe-area-inset-right))
+        max(16px, env(safe-area-inset-bottom))
+        max(16px, env(safe-area-inset-left));
+      gap: 16px;
+    }
+
+    .hud-panel {
+      pointer-events: auto;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      box-shadow:
+        0 12px 32px rgba(2, 4, 14, 0.52),
+        inset 0 1px 0 var(--panel-highlight);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      padding: 14px 15px;
+      max-height: calc(100dvh - 32px);
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(142, 178, 240, 0.28) transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .hud-info {
+      width: 296px;
+      flex: 0 0 auto;
+    }
+
+    .hud-controls {
+      width: 296px;
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .app-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      line-height: 1.3;
+      color: var(--text-primary);
+    }
+
+    .color-legend {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 9px 0 0;
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .color-swatches {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: 0 0 auto;
+    }
+
+    .color-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+    }
+
+    .color-swatch--neg {
+      background: var(--w-neg);
+      box-shadow: 0 0 7px rgba(89, 194, 255, 0.65);
+    }
+
+    .color-swatch--zero {
+      background: var(--w-zero);
+      box-shadow: 0 0 5px rgba(232, 228, 216, 0.35);
+    }
+
+    .color-swatch--pos {
+      background: var(--w-pos);
+      box-shadow: 0 0 7px rgba(255, 180, 84, 0.65);
+    }
+
+    .color-legend-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hud-divider {
+      height: 1px;
+      background: var(--divider);
+      margin: 11px 0;
+      border: 0;
+    }
+
+    .stats {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .stat-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 20px;
+    }
+
+    .stat-row--block {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .stat-row--status {
+      align-items: center;
+      margin-top: 2px;
+      padding-top: 8px;
+      border-top: 1px solid var(--divider);
+    }
+
+    .stat-label {
+      color: var(--text-secondary);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .stat-value {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .stat-value--block {
+      display: block;
+      text-align: left;
+      font-size: 11.5px;
+      line-height: 1.5;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+      background: var(--well-bg);
+      border: 1px solid var(--well-border);
+      border-radius: 7px;
+      padding: 6px 8px;
+    }
+
+    #stat-status {
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .preset-group {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      background: var(--well-bg);
+      border: 1px solid var(--divider);
+      border-radius: 9px;
+    }
+
+    .preset-btn,
+    .action-btn {
+      appearance: none;
+      -webkit-appearance: none;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.2;
+      color: var(--text-primary);
+      border-radius: 7px;
+      min-height: 36px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+    }
+
+    .preset-btn {
+      padding: 6px 4px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+    }
+
+    .preset-btn:hover {
+      background: rgba(89, 194, 255, 0.09);
+      color: var(--text-primary);
+    }
+
+    .preset-btn.is-active,
+    .preset-btn[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: #f4f9ff;
+      font-weight: 600;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    .action-group {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .action-btn {
+      padding: 6px 8px;
+      background: var(--btn-bg);
+      border: 1px solid var(--btn-border);
+    }
+
+    .action-btn:hover {
+      background: var(--btn-bg-hover);
+      border-color: rgba(164, 196, 250, 0.38);
+    }
+
+    .action-btn:active,
+    .preset-btn:active {
+      transform: translateY(1px);
+    }
+
+    .action-btn--primary {
+      background: rgba(45, 114, 196, 0.36);
+      border-color: rgba(89, 194, 255, 0.5);
+      color: #f4f9ff;
+      font-weight: 600;
+    }
+
+    .action-btn--primary:hover {
+      background: rgba(56, 134, 224, 0.48);
+      border-color: rgba(114, 206, 255, 0.74);
+    }
+
+    .preset-btn:focus-visible,
+    .action-btn:focus-visible,
+    .slider-input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .slider-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 2px;
+    }
+
+    .slider-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .slider-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .slider-label {
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    .slider-output {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .slider-input {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 100%;
+      height: 24px;
+      margin: 0;
+      background: transparent;
+      cursor: pointer;
+      touch-action: pan-x;
+    }
+
+    .slider-input::-webkit-slider-runnable-track {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(152, 184, 238, 0.24);
+    }
+
+    .slider-input::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      margin-top: -6px;
+      border-radius: 50%;
+      background: #e6f0ff;
+      border: 2px solid var(--accent);
+      box-shadow: 0 0 8px rgba(89, 194, 255, 0.45);
+      transition: transform 0.12s ease, background-color 0.12s ease;
+    }
+
+    .slider-input:hover::-webkit-slider-thumb {
+      transform: scale(1.1);
+      background: #ffffff;
+    }
+
+    .slider-input::-moz-range-track {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(152, 184, 238, 0.24);
+      border: 0;
+    }
+
+    .slider-input::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #e6f0ff;
+      border: 2px solid var(--accent);
+      box-shadow: 0 0 8px rgba(89, 194, 255, 0.45);
+      transition: transform 0.12s ease, background-color 0.12s ease;
+    }
+
+    .slider-input:hover::-moz-range-thumb {
+      transform: scale(1.1);
+      background: #ffffff;
+    }
+
+    .hint-block {
+      padding-top: 9px;
+      border-top: 1px solid var(--divider);
+    }
+
+    .hint-line {
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-muted);
+      text-align: center;
+      white-space: nowrap;
+      letter-spacing: 0.01em;
+    }
+
+    @media (pointer: coarse) {
+      .preset-btn,
+      .action-btn {
+        min-height: 44px;
+        font-size: 13px;
+      }
+
+      .slider-input {
+        height: 32px;
+      }
+
+      .slider-input::-webkit-slider-thumb {
+        width: 22px;
+        height: 22px;
+        margin-top: -9px;
+      }
+
+      .slider-input::-moz-range-thumb {
+        width: 22px;
+        height: 22px;
+      }
+    }
+
+    @media (max-width: 860px) {
+      .hud-info,
+      .hud-controls {
+        width: 268px;
+      }
+
+      .hint-line {
+        white-space: normal;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .hud {
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: stretch;
+        padding:
+          max(10px, env(safe-area-inset-top))
+          max(10px, env(safe-area-inset-right))
+          max(10px, env(safe-area-inset-bottom))
+          max(10px, env(safe-area-inset-left));
+        gap: 10px;
+      }
+
+      .hud-panel {
+        padding: 11px 12px;
+        max-height: 44dvh;
+      }
+
+      .hud-info,
+      .hud-controls {
+        width: 100%;
+        max-width: 400px;
+      }
+
+      .hud-info {
+        align-self: flex-start;
+      }
+
+      .hud-controls {
+        align-self: flex-end;
+        gap: 9px;
+      }
+
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px 12px;
+      }
+
+      .stat-row--block,
+      .stat-row--status {
+        grid-column: 1 / -1;
+      }
+
+      .color-legend {
+        white-space: normal;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="view-container"></div>
+
+  <div class="hud">
+    <section class="hud-panel hud-info" aria-label="計測情報">
+      <h1 class="app-title">4D回転で裏返る影</h1>
+      <div class="color-legend" aria-label="w値の色凡例">
+        <span class="color-swatches" aria-hidden="true">
+          <span class="color-swatch color-swatch--neg"></span>
+          <span class="color-swatch color-swatch--zero"></span>
+          <span class="color-swatch color-swatch--pos"></span>
+        </span>
+        <span class="color-legend-text">色：青＝w が負／橙＝w が正</span>
+      </div>
+      <hr class="hud-divider">
+      <div class="stats">
+        <div class="stat-row">
+          <span class="stat-label">経過時間</span>
+          <span class="stat-value" id="stat-time">0.00 s</span>
+        </div>
+        <div class="stat-row stat-row--block">
+          <span class="stat-label">各平面の角度</span>
+          <span class="stat-value stat-value--block" id="stat-angles">XW 0.0° / YW 0.0° / ZW 0.0°</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">投影距離</span>
+          <span class="stat-value" id="stat-dist">2.5</span>
+        </div>
+        <div class="stat-row stat-row--block">
+          <span class="stat-label">外側の殻</span>
+          <span class="stat-value stat-value--block" id="stat-shell">s̄+ = 1.6667 / s̄− = 0.7143&#10;外側の殻：初期 w=+1 の群</span>
+        </div>
+        <div class="stat-row stat-row--status">
+          <span class="stat-label">状態</span>
+          <span id="stat-status" aria-live="polite">一時停止中</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="hud-panel hud-controls" aria-label="操作パネル">
+      <div class="preset-group" role="group" aria-label="プリセット">
+        <button type="button" class="preset-btn is-active" id="preset-p1" aria-pressed="true">裏返し</button>
+        <button type="button" class="preset-btn" id="preset-p2" aria-pressed="false">二重回転</button>
+        <button type="button" class="preset-btn" id="preset-p3" aria-pressed="false">別の軸</button>
+      </div>
+
+      <div class="action-group" role="group" aria-label="再生操作">
+        <button type="button" class="action-btn action-btn--primary" id="btn-play">再生</button>
+        <button type="button" class="action-btn" id="btn-reset">リセット</button>
+      </div>
+
+      <div class="slider-list">
+        <div class="slider-group">
+          <div class="slider-header">
+            <label class="slider-label" for="slider-angle">回転角</label>
+            <output class="slider-output" data-readout="angle">0.0°</output>
+          </div>
+          <input class="slider-input" type="range" id="slider-angle" min="0" max="360" step="1" value="0">
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-header">
+            <label class="slider-label" for="slider-speed">再生速度</label>
+            <output class="slider-output" data-readout="speed">1.00×</output>
+          </div>
+          <input class="slider-input" type="range" id="slider-speed" min="0.25" max="4" step="0.25" value="1">
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-header">
+            <label class="slider-label" for="slider-dist">投影距離</label>
+            <output class="slider-output" data-readout="dist">2.5</output>
+          </div>
+          <input class="slider-input" type="range" id="slider-dist" min="2.0" max="4.0" step="0.1" value="2.5">
+        </div>
+      </div>
+
+      <div class="hint-block">
+        <p class="hint-line">ドラッグ：視点／角度スライダ：回転角を直接指定</p>
+      </div>
+    </section>
+  </div>
+
+  <script>window.TB = window.TB || {};</script>
+  <script type="module" data-module="math4d">
+// TB.Math4D — 24-cell 4D geometry, absolute-angle 4D rotation (XW -> YW -> ZW),
+// 4D->3D perspective projection, shell mean scales, and simulation state.
+
+const DEG_TO_RAD = Math.PI / 180;
+const EPS = 1e-9;
+const PLANES = Object.freeze(['xw', 'yw', 'zw']);
+
+const PRESETS = Object.freeze({
+  p1: Object.freeze({
+    omega: Object.freeze({ xw: 15, yw: 0, zw: 0 }),
+    primaryPlane: 'xw',
+  }),
+  p2: Object.freeze({
+    omega: Object.freeze({ xw: 15, yw: 15 * Math.SQRT2, zw: 0 }),
+    primaryPlane: 'xw',
+  }),
+  p3: Object.freeze({
+    omega: Object.freeze({ xw: 0, yw: 0, zw: 15 }),
+    primaryPlane: 'zw',
+  }),
+});
+
+function generateInitialVertices() {
+  const verts = [];
+  const signs = [1, -1];
+  for (let i = 0; i < 4; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      for (let a = 0; a < signs.length; a++) {
+        for (let b = 0; b < signs.length; b++) {
+          const v = [0, 0, 0, 0];
+          v[i] = signs[a];
+          v[j] = signs[b];
+          verts.push(Object.freeze(v));
+        }
+      }
+    }
+  }
+  return Object.freeze(verts);
+}
+
+function generateEdges(vertices) {
+  const edges = [];
+  for (let a = 0; a < vertices.length; a++) {
+    const va = vertices[a];
+    for (let b = a + 1; b < vertices.length; b++) {
+      const vb = vertices[b];
+      const dx = va[0] - vb[0];
+      const dy = va[1] - vb[1];
+      const dz = va[2] - vb[2];
+      const dw = va[3] - vb[3];
+      const distSq = dx * dx + dy * dy + dz * dz + dw * dw;
+      if (Math.abs(distSq - 2) < EPS) {
+        edges.push(Object.freeze([a, b]));
+      }
+    }
+  }
+  return Object.freeze(edges);
+}
+
+const INITIAL_VERTICES = generateInitialVertices();
+const EDGES = generateEdges(INITIAL_VERTICES);
+
+// Shell membership is fixed by INITIAL w (W+: 6, W-: 6, W0: 12) and never changes.
+const SHELL_PLUS_INDICES = Object.freeze(
+  INITIAL_VERTICES.reduce((acc, v, idx) => {
+    if (v[3] === 1) acc.push(idx);
+    return acc;
+  }, [])
+);
+
+const SHELL_MINUS_INDICES = Object.freeze(
+  INITIAL_VERTICES.reduce((acc, v, idx) => {
+    if (v[3] === -1) acc.push(idx);
+    return acc;
+  }, [])
+);
+
+const SHELL_ZERO_INDICES = Object.freeze(
+  INITIAL_VERTICES.reduce((acc, v, idx) => {
+    if (v[3] === 0) acc.push(idx);
+    return acc;
+  }, [])
+);
+
+function toFiniteNumber(val) {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : NaN;
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  return NaN;
+}
+
+function clamp(val, min, max) {
+  return Math.min(max, Math.max(min, val));
+}
+
+function normalizeAngle360(deg) {
+  let a = ((deg % 360) + 360) % 360;
+  if (a >= 360 || a === 0) a = 0;
+  return a;
+}
+
+function rotateVertex4D(v, cosXW, sinXW, cosYW, sinYW, cosZW, sinZW) {
+  let x = v[0];
+  let y = v[1];
+  let z = v[2];
+  let w = v[3];
+
+  // Composition order: XW -> YW -> ZW (always from immutable initial vertex)
+  const x1 = x * cosXW - w * sinXW;
+  const w1 = x * sinXW + w * cosXW;
+  x = x1;
+  w = w1;
+
+  const y2 = y * cosYW - w * sinYW;
+  const w2 = y * sinYW + w * cosYW;
+  y = y2;
+  w = w2;
+
+  const z3 = z * cosZW - w * sinZW;
+  const w3 = z * sinZW + w * cosZW;
+  z = z3;
+  w = w3;
+
+  return [x, y, z, w];
+}
+
+let preset = 'p1';
+let t = 0;
+const anglesDeg = { xw: 0, yw: 0, zw: 0 };
+let distance = 2.5;
+let speed = 1.0;
+let playing = false;
+
+let vertices4D = [];
+let vertices3D = [];
+let wValues = [];
+let shellMean = { plus: 0, minus: 0 };
+let outerShell = 'equal';
+
+function recompute() {
+  const radXW = anglesDeg.xw * DEG_TO_RAD;
+  const radYW = anglesDeg.yw * DEG_TO_RAD;
+  const radZW = anglesDeg.zw * DEG_TO_RAD;
+
+  const cosXW = Math.cos(radXW);
+  const sinXW = Math.sin(radXW);
+  const cosYW = Math.cos(radYW);
+  const sinYW = Math.sin(radYW);
+  const cosZW = Math.cos(radZW);
+  const sinZW = Math.sin(radZW);
+
+  const count = INITIAL_VERTICES.length;
+  const nextV4 = new Array(count);
+  const nextV3 = new Array(count);
+  const nextW = new Array(count);
+  const scales = new Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const v4 = rotateVertex4D(
+      INITIAL_VERTICES[i],
+      cosXW,
+      sinXW,
+      cosYW,
+      sinYW,
+      cosZW,
+      sinZW
+    );
+    const w = v4[3];
+    const s = distance / (distance - w);
+    nextV4[i] = v4;
+    nextV3[i] = [s * v4[0], s * v4[1], s * v4[2]];
+    nextW[i] = w;
+    scales[i] = s;
+  }
+
+  let sumPlus = 0;
+  for (let i = 0; i < SHELL_PLUS_INDICES.length; i++) {
+    sumPlus += scales[SHELL_PLUS_INDICES[i]];
+  }
+  const meanPlus = sumPlus / SHELL_PLUS_INDICES.length;
+
+  let sumMinus = 0;
+  for (let i = 0; i < SHELL_MINUS_INDICES.length; i++) {
+    sumMinus += scales[SHELL_MINUS_INDICES[i]];
+  }
+  const meanMinus = sumMinus / SHELL_MINUS_INDICES.length;
+
+  let nextOuterShell;
+  if (Math.abs(meanPlus - meanMinus) < EPS) {
+    nextOuterShell = 'equal';
+  } else if (meanPlus > meanMinus) {
+    nextOuterShell = 'plus';
+  } else {
+    nextOuterShell = 'minus';
+  }
+
+  vertices4D = nextV4;
+  vertices3D = nextV3;
+  wValues = nextW;
+  shellMean = { plus: meanPlus, minus: meanMinus };
+  outerShell = nextOuterShell;
+}
+
+function setPreset(name) {
+  if (!Object.prototype.hasOwnProperty.call(PRESETS, name)) return;
+  preset = name;
+  anglesDeg.xw = 0;
+  anglesDeg.yw = 0;
+  anglesDeg.zw = 0;
+  t = 0;
+  playing = false;
+  recompute();
+}
+
+function reset() {
+  anglesDeg.xw = 0;
+  anglesDeg.yw = 0;
+  anglesDeg.zw = 0;
+  t = 0;
+  recompute();
+}
+
+function setAngle(plane, deg) {
+  if (!PLANES.includes(plane)) return;
+  const num = toFiniteNumber(deg);
+  if (!Number.isFinite(num)) return;
+
+  let nextDeg;
+  if (num === 360) {
+    nextDeg = 360;
+  } else if (num >= 0 && num < 360) {
+    nextDeg = num === 0 ? 0 : num;
+  } else {
+    nextDeg = normalizeAngle360(num);
+  }
+
+  anglesDeg[plane] = nextDeg;
+  playing = false;
+  recompute();
+}
+
+function setDistance(d) {
+  const num = toFiniteNumber(d);
+  if (!Number.isFinite(num)) return;
+  distance = clamp(num, 2.0, 4.0);
+  recompute();
+}
+
+function setSpeed(rate) {
+  const num = toFiniteNumber(rate);
+  if (!Number.isFinite(num)) return;
+  speed = clamp(num, 0.25, 4.0);
+}
+
+function setPlaying(bool) {
+  playing = Boolean(bool);
+}
+
+function step(dtSim) {
+  if (!playing || typeof dtSim !== 'number' || !Number.isFinite(dtSim) || dtSim <= 0) {
+    return;
+  }
+  t += dtSim;
+  const omega = PRESETS[preset].omega;
+  for (let i = 0; i < PLANES.length; i++) {
+    const p = PLANES[i];
+    if (omega[p] !== 0) {
+      anglesDeg[p] = normalizeAngle360(anglesDeg[p] + omega[p] * dtSim);
+    }
+  }
+  recompute();
+}
+
+function getState() {
+  return {
+    t,
+    preset,
+    primaryPlane: PRESETS[preset].primaryPlane,
+    anglesDeg: {
+      xw: anglesDeg.xw,
+      yw: anglesDeg.yw,
+      zw: anglesDeg.zw,
+    },
+    distance,
+    speed,
+    vertices4D: vertices4D.map((v) => [v[0], v[1], v[2], v[3]]),
+    vertices3D: vertices3D.map((v) => [v[0], v[1], v[2]]),
+    wValues: wValues.slice(),
+    edges: EDGES.map((e) => [e[0], e[1]]),
+    shellMean: {
+      plus: shellMean.plus,
+      minus: shellMean.minus,
+    },
+    outerShell,
+    playing,
+  };
+}
+
+// Compute initial state for default preset ('p1') at t = 0.
+recompute();
+
+window.TB = window.TB || {};
+window.TB.Math4D = Object.freeze({
+  setPreset,
+  reset,
+  setAngle,
+  setDistance,
+  setSpeed,
+  setPlaying,
+  step,
+  getState,
+});
+</script>
+  <script type="module" data-module="view">
+import * as THREE from 'three';
+
+(() => {
+  'use strict';
+
+  const VERTEX_COUNT = 24;
+  const EDGE_COUNT = 96;
+  const STAR_COUNT = 200;
+
+  const SPHERE_RADIUS = 0.055;
+  const STAR_POINT_SIZE = 2.8;
+
+  const FOV_DEG = 42;
+  const NEAR_PLANE = 0.05;
+  const FAR_PLANE = 300;
+
+  const DEFAULT_THETA = 0.62;
+  const DEFAULT_PHI = 1.22;
+  const DEFAULT_RADIUS = 6.8;
+
+  const PHI_MIN = (15 * Math.PI) / 180;
+  const PHI_MAX = (165 * Math.PI) / 180;
+  const MIN_RADIUS = 1.5;
+  const MAX_RADIUS = 40.0;
+  const ORBIT_SENSITIVITY = 0.006;
+  const FIT_MARGIN = 1.22;
+
+  // Exact §5 sRGB color anchors for w in [-√2, 0, +√2]
+  const W_LIMIT = Math.SQRT2;
+  const COLOR_NEG_R = 89 / 255;   // #59C2FF (w = -√2)
+  const COLOR_NEG_G = 194 / 255;
+  const COLOR_NEG_B = 255 / 255;
+  const COLOR_MID_R = 232 / 255;  // #E8E4D8 (w = 0)
+  const COLOR_MID_G = 228 / 255;
+  const COLOR_MID_B = 216 / 255;
+  const COLOR_POS_R = 255 / 255;  // #FFB454 (w = +√2)
+  const COLOR_POS_G = 180 / 255;
+  const COLOR_POS_B = 84 / 255;
+
+  // Core Three.js instances
+  let initialized = false;
+  let container = null;
+  let renderer = null;
+  let scene = null;
+  let camera = null;
+  let resizeObserver = null;
+  let viewportWidth = 1280;
+  let viewportHeight = 800;
+  let currentPixelRatio = 1;
+
+  // Spherical camera state around origin (0, 0, 0)
+  let theta = DEFAULT_THETA;
+  let phi = DEFAULT_PHI;
+  let radius = DEFAULT_RADIUS;
+
+  // Scene objects & reusable buffers
+  let starField = null;
+  let starMaterial = null;
+
+  let edgeLines = null;
+  let edgeGeometry = null;
+  let edgePosAttr = null;
+  let edgeColAttr = null;
+  const edgePositions = new Float32Array(EDGE_COUNT * 2 * 3);
+  const edgeColors = new Float32Array(EDGE_COUNT * 2 * 3);
+
+  const vertexMeshes = [];
+  const vertexMaterials = [];
+  const vertexColorsLinear = new Float32Array(VERTEX_COUNT * 3);
+  const tmpColor = new THREE.Color();
+
+  function getMathState() {
+    const math4d = window.TB && window.TB.Math4D;
+    if (!math4d || typeof math4d.getState !== 'function') {
+      return null;
+    }
+    return math4d.getState();
+  }
+
+  function createSeededRandom(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function wToLinearColor(w, outColor) {
+    const clamped = Number.isFinite(w)
+      ? Math.max(-W_LIMIT, Math.min(W_LIMIT, w))
+      : 0;
+
+    let sr;
+    let sg;
+    let sb;
+    if (clamped <= 0) {
+      const t = (clamped + W_LIMIT) / W_LIMIT;
+      sr = COLOR_NEG_R + (COLOR_MID_R - COLOR_NEG_R) * t;
+      sg = COLOR_NEG_G + (COLOR_MID_G - COLOR_NEG_G) * t;
+      sb = COLOR_NEG_B + (COLOR_MID_B - COLOR_NEG_B) * t;
+    } else {
+      const t = clamped / W_LIMIT;
+      sr = COLOR_MID_R + (COLOR_POS_R - COLOR_MID_R) * t;
+      sg = COLOR_MID_G + (COLOR_POS_G - COLOR_MID_G) * t;
+      sb = COLOR_MID_B + (COLOR_POS_B - COLOR_MID_B) * t;
+    }
+
+    outColor.setRGB(sr, sg, sb, THREE.SRGBColorSpace);
+    return outColor;
+  }
+
+  function createStarTexture(size) {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.78)');
+    grad.addColorStop(0.62, 'rgba(255, 255, 255, 0.20)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  function createStarfield() {
+    const rand = createSeededRandom(0x24c31101);
+    const positions = new Float32Array(STAR_COUNT * 3);
+    const colors = new Float32Array(STAR_COUNT * 3);
+
+    const coolStar = new THREE.Color('#a4c1eb');
+    const paleBlueStar = new THREE.Color('#c9dcf7');
+    const softWhiteStar = new THREE.Color('#e3eaf6');
+    const col = new THREE.Color();
+
+    for (let i = 0; i < STAR_COUNT; i++) {
+      // Uniform distribution on distant spherical shell (radius 48..85, beyond max zoom 40)
+      const u = rand() * 2 - 1;
+      const az = rand() * Math.PI * 2;
+      const sinPolar = Math.sqrt(Math.max(0, 1 - u * u));
+      const r = 48 + rand() * 37;
+
+      const idx = i * 3;
+      positions[idx] = r * sinPolar * Math.cos(az);
+      positions[idx + 1] = r * u;
+      positions[idx + 2] = r * sinPolar * Math.sin(az);
+
+      const tintRoll = rand();
+      if (tintRoll < 0.52) {
+        col.copy(coolStar);
+      } else if (tintRoll < 0.84) {
+        col.copy(paleBlueStar);
+      } else {
+        col.copy(softWhiteStar);
+      }
+
+      const luminance = 0.28 + Math.pow(rand(), 1.65) * 0.56;
+      colors[idx] = col.r * luminance;
+      colors[idx + 1] = col.g * luminance;
+      colors[idx + 2] = col.b * luminance;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const starTex = createStarTexture(32);
+    const matOptions = {
+      size: STAR_POINT_SIZE * currentPixelRatio,
+      sizeAttenuation: false,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    };
+    if (starTex) {
+      matOptions.map = starTex;
+    }
+
+    starMaterial = new THREE.PointsMaterial(matOptions);
+    starField = new THREE.Points(geometry, starMaterial);
+    starField.frustumCulled = false;
+    starField.renderOrder = -10;
+    scene.add(starField);
+  }
+
+  function createEdges() {
+    edgeGeometry = new THREE.BufferGeometry();
+
+    edgePosAttr = new THREE.BufferAttribute(edgePositions, 3);
+    edgePosAttr.setUsage(THREE.DynamicDrawUsage);
+
+    edgeColAttr = new THREE.BufferAttribute(edgeColors, 3);
+    edgeColAttr.setUsage(THREE.DynamicDrawUsage);
+
+    edgeGeometry.setAttribute('position', edgePosAttr);
+    edgeGeometry.setAttribute('color', edgeColAttr);
+    edgeGeometry.setDrawRange(0, 0);
+
+    const edgeMaterial = new THREE.LineBasicMaterial({
+      vertexColors: true,
+    });
+
+    edgeLines = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+    edgeLines.frustumCulled = false;
+    edgeLines.renderOrder = 1;
+    scene.add(edgeLines);
+  }
+
+  function createVertices() {
+    const sphereGeo = new THREE.SphereGeometry(SPHERE_RADIUS, 16, 12);
+
+    for (let i = 0; i < VERTEX_COUNT; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+      });
+      const mesh = new THREE.Mesh(sphereGeo, mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 2;
+      mesh.visible = false;
+      scene.add(mesh);
+
+      vertexMeshes.push(mesh);
+      vertexMaterials.push(mat);
+    }
+  }
+
+  function updateCameraTransform() {
+    if (!camera) return;
+    const sinPhi = Math.sin(phi);
+    camera.position.set(
+      radius * sinPhi * Math.sin(theta),
+      radius * Math.cos(phi),
+      radius * sinPhi * Math.cos(theta)
+    );
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+  }
+
+  function syncGeometry() {
+    const state = getMathState();
+    if (!state || !state.vertices3D || !state.wValues || !state.edges) {
+      return;
+    }
+
+    const verts3D = state.vertices3D;
+    const wValues = state.wValues;
+    const edges = state.edges;
+    const vCount = Math.min(verts3D.length, wValues.length, VERTEX_COUNT);
+
+    for (let i = 0; i < vCount; i++) {
+      const v = verts3D[i];
+      wToLinearColor(wValues[i], tmpColor);
+
+      const cIdx = i * 3;
+      vertexColorsLinear[cIdx] = tmpColor.r;
+      vertexColorsLinear[cIdx + 1] = tmpColor.g;
+      vertexColorsLinear[cIdx + 2] = tmpColor.b;
+
+      const mesh = vertexMeshes[i];
+      mesh.position.set(v[0], v[1], v[2]);
+      mesh.visible = true;
+
+      vertexMaterials[i].color.setRGB(
+        tmpColor.r,
+        tmpColor.g,
+        tmpColor.b,
+        THREE.LinearSRGBColorSpace
+      );
+    }
+
+    for (let i = vCount; i < VERTEX_COUNT; i++) {
+      vertexMeshes[i].visible = false;
+    }
+
+    const eCount = Math.min(edges.length, EDGE_COUNT);
+    let written = 0;
+    for (let e = 0; e < eCount; e++) {
+      const pair = edges[e];
+      const a = pair[0];
+      const b = pair[1];
+      if (a < 0 || a >= vCount || b < 0 || b >= vCount) {
+        continue;
+      }
+
+      const va = verts3D[a];
+      const vb = verts3D[b];
+      const base = written * 6;
+
+      edgePositions[base] = va[0];
+      edgePositions[base + 1] = va[1];
+      edgePositions[base + 2] = va[2];
+      edgePositions[base + 3] = vb[0];
+      edgePositions[base + 4] = vb[1];
+      edgePositions[base + 5] = vb[2];
+
+      const ca = a * 3;
+      const cb = b * 3;
+      edgeColors[base] = vertexColorsLinear[ca];
+      edgeColors[base + 1] = vertexColorsLinear[ca + 1];
+      edgeColors[base + 2] = vertexColorsLinear[ca + 2];
+      edgeColors[base + 3] = vertexColorsLinear[cb];
+      edgeColors[base + 4] = vertexColorsLinear[cb + 1];
+      edgeColors[base + 5] = vertexColorsLinear[cb + 2];
+
+      written++;
+    }
+
+    edgeGeometry.setDrawRange(0, written * 2);
+    edgePosAttr.needsUpdate = true;
+    edgeColAttr.needsUpdate = true;
+  }
+
+  function handleResize() {
+    if (!initialized || !container || !renderer || !camera) return;
+
+    const w = Math.max(1, container.clientWidth || window.innerWidth || 1280);
+    const h = Math.max(1, container.clientHeight || window.innerHeight || 800);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    if (w === viewportWidth && h === viewportHeight && dpr === currentPixelRatio) {
+      return;
+    }
+
+    viewportWidth = w;
+    viewportHeight = h;
+    currentPixelRatio = dpr;
+
+    renderer.setPixelRatio(currentPixelRatio);
+    renderer.setSize(viewportWidth, viewportHeight, false);
+
+    camera.aspect = viewportWidth / viewportHeight;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+
+    if (starMaterial) {
+      starMaterial.size = STAR_POINT_SIZE * currentPixelRatio;
+    }
+
+    render();
+  }
+
+  function init() {
+    if (initialized) return;
+
+    container = document.getElementById('view-container');
+    if (!container) {
+      throw new Error('TB.View.init: #view-container not found');
+    }
+
+    viewportWidth = Math.max(1, container.clientWidth || window.innerWidth || 1280);
+    viewportHeight = Math.max(1, container.clientHeight || window.innerHeight || 800);
+    currentPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+    scene = new THREE.Scene();
+
+    camera = new THREE.PerspectiveCamera(
+      FOV_DEG,
+      viewportWidth / viewportHeight,
+      NEAR_PLANE,
+      FAR_PLANE
+    );
+    theta = DEFAULT_THETA;
+    phi = DEFAULT_PHI;
+    radius = DEFAULT_RADIUS;
+    updateCameraTransform();
+
+    renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setPixelRatio(currentPixelRatio);
+    renderer.setClearColor(0x000000, 0);
+    renderer.setSize(viewportWidth, viewportHeight, false);
+
+    const canvas = renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    container.appendChild(canvas);
+
+    createStarfield();
+    createEdges();
+    createVertices();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        handleResize();
+      });
+      resizeObserver.observe(container);
+    }
+    window.addEventListener('resize', handleResize);
+
+    initialized = true;
+    syncGeometry();
+  }
+
+  function fitCamera() {
+    const state = getMathState();
+    let r0 = 0;
+    if (state && state.vertices3D) {
+      const verts3D = state.vertices3D;
+      for (let i = 0; i < verts3D.length; i++) {
+        const v = verts3D[i];
+        const dist = Math.hypot(v[0], v[1], v[2]);
+        if (Number.isFinite(dist) && dist > r0) {
+          r0 = dist;
+        }
+      }
+    }
+
+    // Exact §4 rule: R = max(2.0, r0 * 1.2)
+    const R = Math.max(2.0, r0 * 1.2);
+
+    const aspect =
+      camera && Number.isFinite(camera.aspect) && camera.aspect > 0
+        ? camera.aspect
+        : viewportWidth / Math.max(1, viewportHeight);
+    const vHalfFov = ((FOV_DEG * Math.PI) / 180) * 0.5;
+    const hHalfFov = Math.atan(Math.tan(vHalfFov) * aspect);
+    const minHalfFov = Math.max(0.05, Math.min(vHalfFov, hHalfFov));
+
+    const targetRadius = (R / Math.sin(minHalfFov)) * FIT_MARGIN;
+    radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, targetRadius));
+    updateCameraTransform();
+  }
+
+  function orbit(dxPx, dyPx) {
+    if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return;
+    theta -= dxPx * ORBIT_SENSITIVITY;
+    phi = Math.max(PHI_MIN, Math.min(PHI_MAX, phi - dyPx * ORBIT_SENSITIVITY));
+    updateCameraTransform();
+  }
+
+  function zoom(factor) {
+    if (!Number.isFinite(factor) || factor <= 0) return;
+    radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, radius * factor));
+    updateCameraTransform();
+  }
+
+  function render() {
+    if (!initialized || !renderer || !scene || !camera) return;
+    syncGeometry();
+    renderer.render(scene, camera);
+  }
+
+  window.TB = window.TB || {};
+  window.TB.View = Object.freeze({
+    init,
+    fitCamera,
+    orbit,
+    zoom,
+    render,
+  });
+})();
+</script>
+  <script type="module" data-module="input">
+(() => {
+  'use strict';
+
+  /** @type {Map<number, { x: number, y: number }>} */
+  const pointers = new Map();
+
+  /** @type {HTMLElement | null} */
+  let container = null;
+  let initialized = false;
+
+  const INTERACTIVE_SELECTOR = 'button, input, select, textarea, a, label';
+
+  function getTwoPointerDistance() {
+    if (pointers.size !== 2) return 0;
+    const iter = pointers.values();
+    const a = iter.next().value;
+    const b = iter.next().value;
+    if (!a || !b) return 0;
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+
+  function isInteractiveTarget(target) {
+    return Boolean(
+      target &&
+      typeof target.closest === 'function' &&
+      target.closest(INTERACTIVE_SELECTOR)
+    );
+  }
+
+  function onPointerDown(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (isInteractiveTarget(e.target)) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (container && typeof container.setPointerCapture === 'function') {
+      try {
+        container.setPointerCapture(e.pointerId);
+      } catch (_) {
+        // Ignore capture failure (e.g. synthetic PointerEvents).
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
+    const view = window.TB && window.TB.View;
+
+    if (pointers.size === 1) {
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      if ((dx !== 0 || dy !== 0) && view && typeof view.orbit === 'function') {
+        view.orbit(dx, dy);
+      }
+      return;
+    }
+
+    if (pointers.size === 2) {
+      const prevDist = getTwoPointerDistance();
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+      const currDist = getTwoPointerDistance();
+
+      if (
+        prevDist > 0 &&
+        currDist > 0 &&
+        currDist !== prevDist &&
+        view &&
+        typeof view.zoom === 'function'
+      ) {
+        view.zoom(prevDist / currDist);
+      }
+      return;
+    }
+
+    // 3+ pointers: keep baseline positions current without orbiting or zooming.
+    prev.x = e.clientX;
+    prev.y = e.clientY;
+  }
+
+  function releasePointer(e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+
+    if (
+      container &&
+      typeof container.hasPointerCapture === 'function' &&
+      container.hasPointerCapture(e.pointerId)
+    ) {
+      try {
+        container.releasePointerCapture(e.pointerId);
+      } catch (_) {
+        // Ignore if capture was already released.
+      }
+    }
+  }
+
+  function onWheel(e) {
+    e.preventDefault();
+    if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;
+
+    let scale = 1;
+    if (e.deltaMode === 1) {
+      scale = 16;
+    } else if (e.deltaMode === 2) {
+      scale = 120;
+    }
+
+    const deltaPx = Math.max(-240, Math.min(240, e.deltaY * scale));
+    const factor = Math.exp(deltaPx * 0.0014);
+
+    const view = window.TB && window.TB.View;
+    if (view && typeof view.zoom === 'function') {
+      view.zoom(factor);
+    }
+  }
+
+  function init() {
+    if (initialized) return;
+
+    const el = document.getElementById('view-container');
+    if (!el) return;
+
+    container = el;
+    initialized = true;
+    container.style.touchAction = 'none';
+
+    container.addEventListener('pointerdown', onPointerDown);
+    container.addEventListener('pointermove', onPointerMove);
+    container.addEventListener('pointerup', releasePointer);
+    container.addEventListener('pointercancel', releasePointer);
+    container.addEventListener('lostpointercapture', releasePointer);
+    container.addEventListener('wheel', onWheel, { passive: false });
+  }
+
+  window.TB = window.TB || {};
+  window.TB.Input = { init };
+})();
+</script>
+  <script type="module" data-module="ui">
+(() => {
+  'use strict';
+
+  const TB = (window.TB = window.TB || {});
+
+  const MAX_DT_REAL = 0.1;
+
+  const PRESET_ENTRIES = [
+    ['p1', 'preset-p1'],
+    ['p2', 'preset-p2'],
+    ['p3', 'preset-p3'],
+  ];
+
+  const SHELL_LABELS = {
+    plus: '外側の殻：初期 w=+1 の群',
+    minus: '外側の殻：初期 w=\u22121 の群',
+    equal: '外側の殻：一致（入れ替わり中）',
+  };
+
+  let initialized = false;
+  let rafId = null;
+  let lastTime = null;
+  let dom = null;
+  const activeDragSliders = new Set();
+
+  function cacheDom() {
+    if (dom) return dom;
+    dom = {
+      btnPlay: document.getElementById('btn-play'),
+      btnReset: document.getElementById('btn-reset'),
+      presets: PRESET_ENTRIES.map(([name, id]) => ({
+        name,
+        el: document.getElementById(id),
+      })),
+      sliderAngle: document.getElementById('slider-angle'),
+      sliderSpeed: document.getElementById('slider-speed'),
+      sliderDist: document.getElementById('slider-dist'),
+      readoutAngle: document.querySelector('[data-readout="angle"]'),
+      readoutSpeed: document.querySelector('[data-readout="speed"]'),
+      readoutDist: document.querySelector('[data-readout="dist"]'),
+      statTime: document.getElementById('stat-time'),
+      statAngles: document.getElementById('stat-angles'),
+      statShell: document.getElementById('stat-shell'),
+      statDist: document.getElementById('stat-dist'),
+      statStatus: document.getElementById('stat-status'),
+    };
+    return dom;
+  }
+
+  function setText(el, text) {
+    if (el && el.textContent !== text) {
+      el.textContent = text;
+    }
+  }
+
+  function normalizeAngle360(deg) {
+    if (!Number.isFinite(deg)) return 0;
+    let a = ((deg % 360) + 360) % 360;
+    if (a >= 360 || Object.is(a, -0)) {
+      a = 0;
+    }
+    return a;
+  }
+
+  function isExact360Paused(deg, playing) {
+    return !playing && Number.isFinite(deg) && Math.abs(deg - 360) < 1e-9;
+  }
+
+  function formatAngle(deg, playing) {
+    if (!Number.isFinite(deg)) return '0.0';
+    if (isExact360Paused(deg, playing)) return '360.0';
+    const norm = normalizeAngle360(deg);
+    const str = norm.toFixed(1);
+    return str === '360.0' ? '0.0' : str;
+  }
+
+  function sliderAngleValue(deg, playing) {
+    if (!Number.isFinite(deg)) return 0;
+    if (isExact360Paused(deg, playing)) return 360;
+    const norm = normalizeAngle360(deg);
+    if (norm >= 359.95) return 0;
+    if (norm >= 359) return 359;
+    return Math.round(norm);
+  }
+
+  function renderView() {
+    if (TB.View && typeof TB.View.render === 'function') {
+      TB.View.render();
+    }
+  }
+
+  function sync() {
+    if (!TB.Math4D || typeof TB.Math4D.getState !== 'function') return;
+    const state = TB.Math4D.getState();
+    const els = cacheDom();
+
+    const playing = Boolean(state.playing);
+    const angles = state.anglesDeg || { xw: 0, yw: 0, zw: 0 };
+    const primaryPlane = state.primaryPlane || 'xw';
+    const primaryDeg = Number.isFinite(angles[primaryPlane]) ? angles[primaryPlane] : 0;
+    const speed = Number.isFinite(state.speed) ? state.speed : 1.0;
+    const dist = Number.isFinite(state.distance) ? state.distance : 2.5;
+    const t = Number.isFinite(state.t) ? state.t : 0;
+
+    setText(els.btnPlay, playing ? '一時停止' : '再生');
+
+    for (let i = 0; i < els.presets.length; i += 1) {
+      const { name, el } = els.presets[i];
+      if (!el) continue;
+      const isActive = state.preset === name;
+      el.classList.toggle('is-active', isActive);
+      const pressed = isActive ? 'true' : 'false';
+      if (el.getAttribute('aria-pressed') !== pressed) {
+        el.setAttribute('aria-pressed', pressed);
+      }
+    }
+
+    if (els.sliderAngle && !activeDragSliders.has(els.sliderAngle)) {
+      const targetAngle = sliderAngleValue(primaryDeg, playing);
+      const targetStr = String(targetAngle);
+      if (els.sliderAngle.value !== targetStr) {
+        els.sliderAngle.value = targetStr;
+      }
+    }
+
+    if (els.sliderSpeed && !activeDragSliders.has(els.sliderSpeed)) {
+      const currentSpeed = Number(els.sliderSpeed.value);
+      if (!Number.isFinite(currentSpeed) || Math.abs(currentSpeed - speed) > 1e-6) {
+        els.sliderSpeed.value = String(speed);
+      }
+    }
+
+    if (els.sliderDist && !activeDragSliders.has(els.sliderDist)) {
+      const currentDist = Number(els.sliderDist.value);
+      if (!Number.isFinite(currentDist) || Math.abs(currentDist - dist) > 1e-6) {
+        els.sliderDist.value = dist.toFixed(1);
+      }
+    }
+
+    setText(els.readoutAngle, `${formatAngle(primaryDeg, playing)}°`);
+    setText(els.readoutSpeed, `${speed.toFixed(2)}×`);
+    setText(els.readoutDist, dist.toFixed(1));
+
+    setText(els.statTime, `${t.toFixed(2)} s`);
+    setText(
+      els.statAngles,
+      `XW ${formatAngle(angles.xw, playing)}° / YW ${formatAngle(angles.yw, playing)}° / ZW ${formatAngle(angles.zw, playing)}°`
+    );
+    setText(els.statDist, dist.toFixed(1));
+
+    const shellMean = state.shellMean || { plus: 0, minus: 0 };
+    const plusStr = Number.isFinite(shellMean.plus) ? shellMean.plus.toFixed(4) : '0.0000';
+    const minusStr = Number.isFinite(shellMean.minus) ? shellMean.minus.toFixed(4) : '0.0000';
+    const shellLabel = SHELL_LABELS[state.outerShell] || SHELL_LABELS.equal;
+    setText(els.statShell, `s\u0304+ = ${plusStr} / s\u0304\u2212 = ${minusStr}\n${shellLabel}`);
+
+    setText(els.statStatus, playing ? '進行中' : '一時停止中');
+  }
+
+  function trackSliderDrag(slider) {
+    if (!slider) return;
+    slider.addEventListener('pointerdown', () => {
+      activeDragSliders.add(slider);
+    });
+    const clearDrag = () => {
+      if (activeDragSliders.delete(slider)) {
+        sync();
+      }
+    };
+    slider.addEventListener('change', clearDrag);
+    window.addEventListener('pointerup', clearDrag);
+    window.addEventListener('pointercancel', clearDrag);
+    window.addEventListener('blur', clearDrag);
+  }
+
+  function onAngleInput() {
+    const els = cacheDom();
+    if (!els.sliderAngle || !TB.Math4D) return;
+    const deg = Number(els.sliderAngle.value);
+    if (!Number.isFinite(deg)) return;
+    const state = TB.Math4D.getState();
+    const plane = state.primaryPlane || 'xw';
+    TB.Math4D.setAngle(plane, deg);
+    renderView();
+    sync();
+  }
+
+  function onSpeedInput() {
+    const els = cacheDom();
+    if (!els.sliderSpeed || !TB.Math4D) return;
+    const rate = Number(els.sliderSpeed.value);
+    if (!Number.isFinite(rate)) return;
+    TB.Math4D.setSpeed(rate);
+    sync();
+  }
+
+  function onDistInput() {
+    const els = cacheDom();
+    if (!els.sliderDist || !TB.Math4D) return;
+    const d = Number(els.sliderDist.value);
+    if (!Number.isFinite(d)) return;
+    TB.Math4D.setDistance(d);
+    renderView();
+    sync();
+  }
+
+  function bindEvents() {
+    const els = cacheDom();
+
+    if (els.btnPlay) {
+      els.btnPlay.addEventListener('click', () => {
+        if (!TB.Math4D) return;
+        const state = TB.Math4D.getState();
+        TB.Math4D.setPlaying(!state.playing);
+        sync();
+      });
+    }
+
+    if (els.btnReset) {
+      els.btnReset.addEventListener('click', () => {
+        if (!TB.Math4D) return;
+        activeDragSliders.clear();
+        TB.Math4D.reset();
+        renderView();
+        sync();
+      });
+    }
+
+    for (let i = 0; i < els.presets.length; i += 1) {
+      const { name, el } = els.presets[i];
+      if (!el) continue;
+      el.addEventListener('click', () => {
+        if (!TB.Math4D) return;
+        activeDragSliders.clear();
+        TB.Math4D.setPreset(name);
+        if (TB.View && typeof TB.View.fitCamera === 'function') {
+          TB.View.fitCamera();
+        }
+        renderView();
+        sync();
+      });
+    }
+
+    if (els.sliderAngle) {
+      trackSliderDrag(els.sliderAngle);
+      els.sliderAngle.addEventListener('input', onAngleInput);
+      els.sliderAngle.addEventListener('change', onAngleInput);
+    }
+
+    if (els.sliderSpeed) {
+      trackSliderDrag(els.sliderSpeed);
+      els.sliderSpeed.addEventListener('input', onSpeedInput);
+      els.sliderSpeed.addEventListener('change', onSpeedInput);
+    }
+
+    if (els.sliderDist) {
+      trackSliderDrag(els.sliderDist);
+      els.sliderDist.addEventListener('input', onDistInput);
+      els.sliderDist.addEventListener('change', onDistInput);
+    }
+  }
+
+  function tick(now) {
+    const dtReal = lastTime === null
+      ? 0
+      : Math.min(Math.max((now - lastTime) / 1000, 0), MAX_DT_REAL);
+    lastTime = now;
+
+    if (TB.Math4D && typeof TB.Math4D.getState === 'function') {
+      const state = TB.Math4D.getState();
+      const speed = Number.isFinite(state.speed) ? state.speed : 1.0;
+      const dtSim = dtReal * speed;
+      if (typeof TB.Math4D.step === 'function') {
+        TB.Math4D.step(dtSim);
+      }
+    }
+
+    renderView();
+    sync();
+
+    rafId = window.requestAnimationFrame(tick);
+  }
+
+  function init() {
+    cacheDom();
+    if (initialized) {
+      renderView();
+      sync();
+      return;
+    }
+    initialized = true;
+    bindEvents();
+    renderView();
+    sync();
+    lastTime = null;
+    if (rafId === null) {
+      rafId = window.requestAnimationFrame(tick);
+    }
+  }
+
+  TB.UI = {
+    init,
+    sync,
+  };
+})();
+
+// Bootstrap (§10 order)
+(() => {
+  const boot = () => {
+    window.TB.Math4D.setPreset('p1');
+    window.TB.View.init();
+    window.TB.View.fitCamera();
+    window.TB.Input.init();
+    window.TB.UI.init();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
