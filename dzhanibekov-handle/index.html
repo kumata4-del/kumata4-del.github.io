@@ -1,0 +1,2035 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>中間軸を嫌う宇宙ハンドル</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Mono:wght@400;500;600&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+:root {
+  --bg-top: #0B1026;
+  --bg-bottom: #05070F;
+  --panel-bg: rgba(8, 13, 30, 0.78);
+  --panel-border: rgba(142, 178, 240, 0.18);
+  --panel-highlight: rgba(214, 230, 255, 0.08);
+  --well-bg: rgba(5, 8, 20, 0.56);
+  --well-border: rgba(142, 178, 240, 0.14);
+  --divider: rgba(142, 178, 240, 0.14);
+  --text-primary: #EEF4FF;
+  --text-secondary: rgba(190, 208, 238, 0.82);
+  --text-muted: rgba(168, 188, 222, 0.72);
+  --accent: #59C2FF;
+  --axis-1: #59C2FF;
+  --axis-2: #FFB454;
+  --axis-3: #FF7AA8;
+  --btn-bg: rgba(20, 32, 64, 0.72);
+  --btn-bg-hover: rgba(32, 50, 96, 0.86);
+  --btn-border: rgba(148, 182, 242, 0.22);
+  --font-sans: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Noto Sans Mono CJK JP", "Noto Sans Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "Menlo", monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--bg-bottom);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#gl {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+}
+
+#gl canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+#gl canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.hud {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+  gap: 12px;
+}
+
+.hud-panel {
+  pointer-events: auto;
+  width: 312px;
+  flex: 0 0 auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  box-shadow:
+    0 12px 32px rgba(2, 4, 14, 0.54),
+    inset 0 1px 0 var(--panel-highlight);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  padding: 13px 14px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hud-title {
+  margin: 0;
+}
+
+.app-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.app-subtitle {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.hud-divider {
+  height: 1px;
+  background: var(--divider);
+  margin: 10px 0;
+  border: 0;
+}
+
+.stats {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.stats-top-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stat-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 20px;
+}
+
+.stat-row--block {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.stat-label {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stat-omega-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.omega-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(12, 20, 42, 0.42);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.omega-key {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+}
+
+.omega-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.omega-item--1 {
+  color: var(--axis-1);
+}
+
+.omega-item--2 {
+  color: var(--axis-2);
+}
+
+.omega-item--3 {
+  color: var(--axis-3);
+}
+
+.omega-item--1.is-principal {
+  background: rgba(89, 194, 255, 0.12);
+  border-color: rgba(89, 194, 255, 0.48);
+}
+
+.omega-item--2.is-principal {
+  background: rgba(255, 180, 84, 0.12);
+  border-color: rgba(255, 180, 84, 0.48);
+}
+
+.omega-item--3.is-principal {
+  background: rgba(255, 122, 168, 0.12);
+  border-color: rgba(255, 122, 168, 0.48);
+}
+
+.stat-drift-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  border-radius: 8px;
+  text-align: left;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.drift-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.drift-key {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.drift-num {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.hud-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preset-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  border-radius: 9px;
+}
+
+.preset-btn,
+.action-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text-primary);
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+
+.preset-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+}
+
+.preset-btn:hover {
+  background: rgba(148, 182, 242, 0.1);
+  color: var(--text-primary);
+}
+
+.preset-btn.is-active,
+.preset-btn[aria-pressed="true"] {
+  font-weight: 700;
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.preset-btn--p1.is-active,
+.preset-btn--p1[aria-pressed="true"] {
+  background: rgba(255, 180, 84, 0.18);
+  border-color: rgba(255, 180, 84, 0.64);
+  color: #FFF7EB;
+}
+
+.preset-btn--p2.is-active,
+.preset-btn--p2[aria-pressed="true"] {
+  background: rgba(89, 194, 255, 0.18);
+  border-color: rgba(89, 194, 255, 0.64);
+  color: #F0FAFF;
+}
+
+.preset-btn--p3.is-active,
+.preset-btn--p3[aria-pressed="true"] {
+  background: rgba(255, 122, 168, 0.18);
+  border-color: rgba(255, 122, 168, 0.64);
+  color: #FFF2F7;
+}
+
+.axis-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.axis-dot--1 {
+  background: var(--axis-1);
+  box-shadow: 0 0 6px rgba(89, 194, 255, 0.65);
+}
+
+.axis-dot--2 {
+  background: var(--axis-2);
+  box-shadow: 0 0 6px rgba(255, 180, 84, 0.65);
+}
+
+.axis-dot--3 {
+  background: var(--axis-3);
+  box-shadow: 0 0 6px rgba(255, 122, 168, 0.65);
+}
+
+.action-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.3fr;
+  gap: 6px;
+}
+
+.action-btn {
+  min-height: 34px;
+  padding: 6px 6px;
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-border);
+}
+
+.action-btn:hover {
+  background: var(--btn-bg-hover);
+  border-color: rgba(164, 196, 250, 0.38);
+}
+
+.action-btn:active,
+.preset-btn:active {
+  transform: translateY(1px);
+}
+
+.action-btn--pause.is-paused {
+  background: rgba(45, 114, 196, 0.38);
+  border-color: rgba(89, 194, 255, 0.58);
+  color: #F4F9FF;
+  font-weight: 700;
+}
+
+.action-btn--pause.is-paused:hover {
+  background: rgba(56, 134, 224, 0.5);
+  border-color: rgba(114, 206, 255, 0.78);
+}
+
+.preset-btn:focus-visible,
+.action-btn:focus-visible,
+.slider-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.slider-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slider-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.slider-output {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.slider-input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.slider-input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(152, 184, 238, 0.24);
+}
+
+.slider-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5.5px;
+  border-radius: 50%;
+  background: #E6F0FF;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 8px rgba(89, 194, 255, 0.45);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.slider-input:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+  background: #FFFFFF;
+}
+
+.slider-input::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(152, 184, 238, 0.24);
+  border: 0;
+}
+
+.slider-input::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #E6F0FF;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 8px rgba(89, 194, 255, 0.45);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.slider-input:hover::-moz-range-thumb {
+  transform: scale(1.1);
+  background: #FFFFFF;
+}
+
+.note-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--divider);
+}
+
+.note-guide {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  letter-spacing: 0.01em;
+}
+
+.axis-legend {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.axis-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+@media (pointer: coarse) {
+  .preset-btn,
+  .action-btn {
+    min-height: 40px;
+    font-size: 13px;
+  }
+
+  .slider-input {
+    height: 30px;
+  }
+
+  .slider-input::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+    margin-top: -9px;
+  }
+
+  .slider-input::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+@media (min-width: 721px) and (max-height: 650px) {
+  .hud {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: stretch;
+  }
+
+  .hud-info {
+    align-self: flex-start;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+
+  .hud-controls {
+    align-self: flex-end;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 860px) and (min-width: 721px) {
+  .hud-panel {
+    width: 286px;
+  }
+}
+
+@media (max-width: 720px) {
+  .hud {
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: stretch;
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(10px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+
+  .hud-panel {
+    width: 100%;
+    max-width: 440px;
+    padding: 10px 12px;
+    max-height: 44dvh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(142, 178, 240, 0.28) transparent;
+  }
+
+  .hud-info {
+    align-self: flex-start;
+  }
+
+  .hud-controls {
+    align-self: flex-start;
+    gap: 8px;
+  }
+
+  .app-title {
+    font-size: 14.5px;
+  }
+
+  .app-subtitle {
+    font-size: 11px;
+  }
+
+  .hud-divider {
+    margin: 7px 0;
+  }
+
+  .stats {
+    gap: 5px;
+  }
+
+  .stats-top-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+  }
+
+  .omega-num {
+    font-size: 12px;
+  }
+
+  .stat-drift-grid {
+    font-size: 11px;
+  }
+
+  .note-block {
+    padding-top: 7px;
+    gap: 4px;
+  }
+}
+  </style>
+</head>
+<body>
+<div id="gl"></div>
+
+<div class="hud">
+  <section class="hud-panel hud-info" aria-label="計測情報">
+    <header id="hud-title" class="hud-title">
+      <h1 class="app-title">中間軸を嫌う宇宙ハンドル</h1>
+      <p class="app-subtitle">ジャニベコフ効果（テニスラケット定理）</p>
+    </header>
+
+    <hr class="hud-divider">
+
+    <div class="stats">
+      <div class="stats-top-pair">
+        <div class="stat-row">
+          <span class="stat-label">経過時間</span>
+          <span class="stat-value" id="stat-time">0.00 s</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">反転回数</span>
+          <span class="stat-value" id="stat-flips">0</span>
+        </div>
+      </div>
+
+      <div class="stat-row stat-row--block">
+        <span class="stat-label">角速度 (rad/s)</span>
+        <div class="stat-value stat-omega-grid" id="stat-omega">
+          <span class="omega-item omega-item--1" data-omega-item="0"><span class="omega-key">ω1 </span><span class="omega-num" data-omega="0">+0.020</span></span>
+          <span class="omega-item omega-item--2 is-principal" data-omega-item="1"><span class="omega-key">ω2 </span><span class="omega-num" data-omega="1">+3.000</span></span>
+          <span class="omega-item omega-item--3" data-omega-item="2"><span class="omega-key">ω3 </span><span class="omega-num" data-omega="2">+0.010</span></span>
+        </div>
+      </div>
+
+      <div class="stat-row stat-row--block">
+        <span class="stat-label">保存量ドリフト</span>
+        <div class="stat-value stat-drift-grid" id="stat-drift">
+          <span class="drift-item"><span class="drift-key">|L| </span><span class="drift-num" data-drift="L">0.00e+0%</span></span>
+          <span class="drift-item"><span class="drift-key">E </span><span class="drift-num" data-drift="E">0.00e+0%</span></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="hud-panel hud-controls" aria-label="操作パネル">
+    <div class="preset-group" role="group" aria-label="プリセット">
+      <button type="button" class="preset-btn preset-btn--p1 is-active" id="btn-p1" aria-pressed="true"><span class="axis-dot axis-dot--2" aria-hidden="true"></span>中間軸で回す（I2）</button>
+      <button type="button" class="preset-btn preset-btn--p2" id="btn-p2" aria-pressed="false"><span class="axis-dot axis-dot--1" aria-hidden="true"></span>最小軸で回す（I1）</button>
+      <button type="button" class="preset-btn preset-btn--p3" id="btn-p3" aria-pressed="false"><span class="axis-dot axis-dot--3" aria-hidden="true"></span>最大軸で回す（I3）</button>
+    </div>
+
+    <div class="action-group" role="group" aria-label="再生操作">
+      <button type="button" class="action-btn action-btn--pause" id="btn-pause" aria-pressed="false">一時停止</button>
+      <button type="button" class="action-btn" id="btn-reset">リセット</button>
+      <button type="button" class="action-btn" id="btn-fit">視点を合わせる</button>
+    </div>
+
+    <div class="slider-group">
+      <div class="slider-header">
+        <label class="slider-label" for="slider-speed">再生速度</label>
+        <output class="slider-output" id="stat-speed" for="slider-speed">1.00×</output>
+      </div>
+      <input class="slider-input" type="range" id="slider-speed" min="0.25" max="4" step="0.05" value="1">
+    </div>
+
+    <div id="note" class="note-block">
+      <p class="note-guide">ドラッグ：視点／ホイール：ズーム</p>
+      <ul class="axis-legend" aria-label="主慣性モーメントの軸凡例">
+        <li class="axis-legend-item">
+          <span class="axis-dot axis-dot--1" aria-hidden="true"></span>
+          <span>第1軸（x）＝I 最小 <span class="mono-num">0.365</span></span>
+        </li>
+        <li class="axis-legend-item">
+          <span class="axis-dot axis-dot--2" aria-hidden="true"></span>
+          <span>第2軸（y）＝I 中間 <span class="mono-num">1.0625</span></span>
+        </li>
+        <li class="axis-legend-item">
+          <span class="axis-dot axis-dot--3" aria-hidden="true"></span>
+          <span>第3軸（z）＝I 最大 <span class="mono-num">1.3025</span></span>
+        </li>
+      </ul>
+    </div>
+  </section>
+</div>
+<script id="tb-rigid">
+(function (globalScope) {
+  'use strict';
+
+  // Principal moments of inertia for uniform box 1.0 x 0.55 x 0.25 with m = 12 (SPEC §0, §1.1)
+  const I1 = 0.365;
+  const I2 = 1.0625;
+  const I3 = 1.3025;
+
+  // Torque-free Euler equation coefficients (SPEC §1.2)
+  const K1 = (I2 - I3) / I1;
+  const K2 = (I3 - I1) / I2;
+  const K3 = (I1 - I2) / I3;
+
+  const SUBSTEP_H = 1 / 480;
+  const FLIP_ARM_THRESHOLD = 1.5;
+  const SPEED_MIN = 0.25;
+  const SPEED_MAX = 4.0;
+
+  // Fixed presets (SPEC §1.3)
+  const PRESETS = {
+    p1: { omega: [0.02, 3.0, 0.01], principalAxis: 1 },
+    p2: { omega: [3.0, 0.02, 0.01], principalAxis: 0 },
+    p3: { omega: [0.01, 0.02, 3.0], principalAxis: 2 },
+  };
+
+  let t = 0;
+  let preset = 'p1';
+  let playing = true;
+  let speed = 1.0;
+  let principalAxis = 1;
+
+  let w1 = 0;
+  let w2 = 0;
+  let w3 = 0;
+  let qx = 0;
+  let qy = 0;
+  let qz = 0;
+  let qw = 1;
+
+  let flips = 0;
+  let flipArmed = true;
+  let flipRefSign = 1;
+
+  let L0 = 0;
+  let E0 = 0;
+
+  function computeNormL(o1, o2, o3) {
+    const lx = I1 * o1;
+    const ly = I2 * o2;
+    const lz = I3 * o3;
+    return Math.sqrt(lx * lx + ly * ly + lz * lz);
+  }
+
+  function computeEnergy(o1, o2, o3) {
+    return 0.5 * (I1 * o1 * o1 + I2 * o2 * o2 + I3 * o3 * o3);
+  }
+
+  function getPrincipalOmega() {
+    if (principalAxis === 0) return w1;
+    if (principalAxis === 1) return w2;
+    return w3;
+  }
+
+  function initFromPreset(id) {
+    const cfg = PRESETS[id];
+    preset = id;
+    principalAxis = cfg.principalAxis;
+    t = 0;
+    w1 = cfg.omega[0];
+    w2 = cfg.omega[1];
+    w3 = cfg.omega[2];
+    qx = 0;
+    qy = 0;
+    qz = 0;
+    qw = 1;
+
+    flips = 0;
+    const wk0 = getPrincipalOmega();
+    flipRefSign = wk0 > 0 ? 1 : (wk0 < 0 ? -1 : 0);
+    flipArmed = Math.abs(wk0) > FLIP_ARM_THRESHOLD;
+
+    L0 = computeNormL(w1, w2, w3);
+    E0 = computeEnergy(w1, w2, w3);
+  }
+
+  function checkFlip() {
+    const wk = getPrincipalOmega();
+    const s = wk > 0 ? 1 : (wk < 0 ? -1 : 0);
+    if (flipArmed) {
+      if (s !== 0 && s !== flipRefSign) {
+        flips += 1;
+        flipRefSign = s;
+        flipArmed = false;
+      }
+    } else if (Math.abs(wk) > FLIP_ARM_THRESHOLD) {
+      flipArmed = true;
+    }
+  }
+
+  function rk4Substep(h) {
+    const h2 = 0.5 * h;
+
+    const k1w1 = K1 * w2 * w3;
+    const k1w2 = K2 * w3 * w1;
+    const k1w3 = K3 * w1 * w2;
+    const k1qx = 0.5 * (qw * w1 + qy * w3 - qz * w2);
+    const k1qy = 0.5 * (qw * w2 + qz * w1 - qx * w3);
+    const k1qz = 0.5 * (qw * w3 + qx * w2 - qy * w1);
+    const k1qw = 0.5 * (-qx * w1 - qy * w2 - qz * w3);
+
+    const w1_2 = w1 + h2 * k1w1;
+    const w2_2 = w2 + h2 * k1w2;
+    const w3_2 = w3 + h2 * k1w3;
+    const qx_2 = qx + h2 * k1qx;
+    const qy_2 = qy + h2 * k1qy;
+    const qz_2 = qz + h2 * k1qz;
+    const qw_2 = qw + h2 * k1qw;
+
+    const k2w1 = K1 * w2_2 * w3_2;
+    const k2w2 = K2 * w3_2 * w1_2;
+    const k2w3 = K3 * w1_2 * w2_2;
+    const k2qx = 0.5 * (qw_2 * w1_2 + qy_2 * w3_2 - qz_2 * w2_2);
+    const k2qy = 0.5 * (qw_2 * w2_2 + qz_2 * w1_2 - qx_2 * w3_2);
+    const k2qz = 0.5 * (qw_2 * w3_2 + qx_2 * w2_2 - qy_2 * w1_2);
+    const k2qw = 0.5 * (-qx_2 * w1_2 - qy_2 * w2_2 - qz_2 * w3_2);
+
+    const w1_3 = w1 + h2 * k2w1;
+    const w2_3 = w2 + h2 * k2w2;
+    const w3_3 = w3 + h2 * k2w3;
+    const qx_3 = qx + h2 * k2qx;
+    const qy_3 = qy + h2 * k2qy;
+    const qz_3 = qz + h2 * k2qz;
+    const qw_3 = qw + h2 * k2qw;
+
+    const k3w1 = K1 * w2_3 * w3_3;
+    const k3w2 = K2 * w3_3 * w1_3;
+    const k3w3 = K3 * w1_3 * w2_3;
+    const k3qx = 0.5 * (qw_3 * w1_3 + qy_3 * w3_3 - qz_3 * w2_3);
+    const k3qy = 0.5 * (qw_3 * w2_3 + qz_3 * w1_3 - qx_3 * w3_3);
+    const k3qz = 0.5 * (qw_3 * w3_3 + qx_3 * w2_3 - qy_3 * w1_3);
+    const k3qw = 0.5 * (-qx_3 * w1_3 - qy_3 * w2_3 - qz_3 * w3_3);
+
+    const w1_4 = w1 + h * k3w1;
+    const w2_4 = w2 + h * k3w2;
+    const w3_4 = w3 + h * k3w3;
+    const qx_4 = qx + h * k3qx;
+    const qy_4 = qy + h * k3qy;
+    const qz_4 = qz + h * k3qz;
+    const qw_4 = qw + h * k3qw;
+
+    const k4w1 = K1 * w2_4 * w3_4;
+    const k4w2 = K2 * w3_4 * w1_4;
+    const k4w3 = K3 * w1_4 * w2_4;
+    const k4qx = 0.5 * (qw_4 * w1_4 + qy_4 * w3_4 - qz_4 * w2_4);
+    const k4qy = 0.5 * (qw_4 * w2_4 + qz_4 * w1_4 - qx_4 * w3_4);
+    const k4qz = 0.5 * (qw_4 * w3_4 + qx_4 * w2_4 - qy_4 * w1_4);
+    const k4qw = 0.5 * (-qx_4 * w1_4 - qy_4 * w2_4 - qz_4 * w3_4);
+
+    const h6 = h / 6;
+    w1 += h6 * (k1w1 + 2 * k2w1 + 2 * k3w1 + k4w1);
+    w2 += h6 * (k1w2 + 2 * k2w2 + 2 * k3w2 + k4w2);
+    w3 += h6 * (k1w3 + 2 * k2w3 + 2 * k3w3 + k4w3);
+    qx += h6 * (k1qx + 2 * k2qx + 2 * k3qx + k4qx);
+    qy += h6 * (k1qy + 2 * k2qy + 2 * k3qy + k4qy);
+    qz += h6 * (k1qz + 2 * k2qz + 2 * k3qz + k4qz);
+    qw += h6 * (k1qw + 2 * k2qw + 2 * k3qw + k4qw);
+
+    const qNorm = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (qNorm > 0) {
+      const invNorm = 1 / qNorm;
+      qx *= invNorm;
+      qy *= invNorm;
+      qz *= invNorm;
+      qw *= invNorm;
+    }
+  }
+
+  const Rigid = {
+    setPreset(id) {
+      if (!Object.prototype.hasOwnProperty.call(PRESETS, id)) {
+        throw new Error('Unknown preset: ' + String(id));
+      }
+      initFromPreset(id);
+      playing = true;
+    },
+
+    reset() {
+      initFromPreset(preset);
+    },
+
+    setPlaying(bool) {
+      playing = Boolean(bool);
+    },
+
+    setSpeed(r) {
+      if (typeof r !== 'number' || !Number.isFinite(r)) return;
+      if (r < SPEED_MIN) {
+        speed = SPEED_MIN;
+      } else if (r > SPEED_MAX) {
+        speed = SPEED_MAX;
+      } else {
+        speed = r;
+      }
+    },
+
+    step(dtSim) {
+      if (!playing || typeof dtSim !== 'number' || !Number.isFinite(dtSim) || dtSim <= 0) {
+        return;
+      }
+      const n = Math.ceil(dtSim / SUBSTEP_H);
+      const h = dtSim / n;
+      const tStart = t;
+      for (let i = 0; i < n; i++) {
+        rk4Substep(h);
+        t = i === n - 1 ? tStart + dtSim : tStart + (i + 1) * h;
+        checkFlip();
+      }
+    },
+
+    getState() {
+      const L = computeNormL(w1, w2, w3);
+      const E = computeEnergy(w1, w2, w3);
+      return {
+        t,
+        preset,
+        playing,
+        speed,
+        omega: [w1, w2, w3],
+        quaternion: [qx, qy, qz, qw],
+        flips,
+        principalAxis,
+        inertia: [I1, I2, I3],
+        driftL: L0 > 0 ? Math.abs(L - L0) / L0 : 0,
+        driftE: E0 > 0 ? Math.abs(E - E0) / E0 : 0,
+      };
+    },
+  };
+
+  // Initialize on module load as p1 with speed=1.0, playing=true (SPEC §1.1)
+  Rigid.setPreset('p1');
+
+  globalScope.TB = globalScope.TB || {};
+  globalScope.TB.Rigid = Rigid;
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = Rigid;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ============================================================================
+// TB.View (_dzhanibekov_src/view.mjs)
+// ============================================================================
+(() => {
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+const FOV_DEG = 42;
+const NEAR_PLANE = 0.05;
+const FAR_PLANE = 300;
+
+const INITIAL_AZIMUTH_DEG = 35;
+const INITIAL_PHI_DEG = 65;
+const PHI_MIN_DEG = 15;
+const PHI_MAX_DEG = 165;
+
+const BODY_DIM_X = 1.0;
+const BODY_DIM_Y = 0.55;
+const BODY_DIM_Z = 0.25;
+
+const MARKER_DIM_X = 0.98;
+const MARKER_DIM_Y = 0.03;
+const MARKER_DIM_Z = 0.03;
+const MARKER_POS_X = 0;
+const MARKER_POS_Y = 0.29;
+const MARKER_POS_Z = 0.14;
+
+const AXIS_EXTRA_LENGTH = 0.7;
+const AXIS_HALF_LENGTHS = Object.freeze([
+  (BODY_DIM_X + AXIS_EXTRA_LENGTH) * 0.5, // 0.85 (total 1.70)
+  (BODY_DIM_Y + AXIS_EXTRA_LENGTH) * 0.5, // 0.625 (total 1.25)
+  (BODY_DIM_Z + AXIS_EXTRA_LENGTH) * 0.5, // 0.475 (total 0.95)
+]);
+const AXIS_COLORS = Object.freeze([0x59c2ff, 0xffb454, 0xff7aa8]);
+const ACTIVE_AXIS_OPACITY = 1.0;
+const INACTIVE_AXIS_OPACITY = 0.35;
+
+// BoxGeometry face order: [+x, -x, +y, -y, +z, -z]
+const BODY_FACE_SPECS = Object.freeze([
+  Object.freeze({ color: 0x46536e, emissiveIntensity: 0.10 }), // +x
+  Object.freeze({ color: 0x2b3448, emissiveIntensity: 0.10 }), // -x
+  Object.freeze({ color: 0xffb454, emissiveIntensity: 0.18 }), // +y (intermediate axis tip, amber)
+  Object.freeze({ color: 0x6e451a, emissiveIntensity: 0.12 }), // -y (dark amber)
+  Object.freeze({ color: 0x3e6e8e, emissiveIntensity: 0.10 }), // +z
+  Object.freeze({ color: 0x27455c, emissiveIntensity: 0.10 }), // -z
+]);
+
+const BG_COLOR_TOP = '#0B1026';
+const BG_COLOR_BOTTOM = '#05070F';
+const STAR_COUNT = 200;
+const STAR_POINT_SIZE = 2.6;
+
+const MIN_FIT_RADIUS = 2.0;
+const FIT_RADIUS_MARGIN = 1.2;
+const ZOOM_MIN_FACTOR = 0.5;
+const ZOOM_MAX_FACTOR = 3.0;
+
+let initialized = false;
+let containerEl = null;
+let renderer = null;
+let scene = null;
+let camera = null;
+let resizeObserver = null;
+
+let viewportWidth = 1280;
+let viewportHeight = 800;
+let currentPixelRatio = 1;
+
+// Initial bounding radius r0 of body + marker + axis lines (computed dynamically in init)
+let boundingRadius0 = AXIS_HALF_LENGTHS[0]; // 0.85
+
+// Spherical camera parameters around origin (0, 0, 0)
+let azimuthDeg = INITIAL_AZIMUTH_DEG;
+let phiDeg = INITIAL_PHI_DEG;
+let distance = MIN_FIT_RADIUS / Math.sin((FOV_DEG * DEG_TO_RAD) * 0.5);
+
+// Scene graph references (View never holds or mutates physics state)
+let starMaterial = null;
+let rigidBodyGroup = null;
+const axisMaterials = [];
+
+function clamp(val, min, max) {
+  return Math.min(max, Math.max(min, val));
+}
+
+function getEffectiveR() {
+  return Math.max(MIN_FIT_RADIUS, boundingRadius0 * FIT_RADIUS_MARGIN);
+}
+
+function createSeededRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function createBackgroundTexture() {
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = 32;
+  bgCanvas.height = 512;
+  const ctx = bgCanvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, bgCanvas.height);
+    grad.addColorStop(0.0, BG_COLOR_TOP);
+    grad.addColorStop(1.0, BG_COLOR_BOTTOM);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
+  }
+  const texture = new THREE.CanvasTexture(bgCanvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createStarTexture(size) {
+  const starCanvas = document.createElement('canvas');
+  starCanvas.width = size;
+  starCanvas.height = size;
+  const ctx = starCanvas.getContext('2d');
+  if (!ctx) return null;
+
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.78)');
+  grad.addColorStop(0.62, 'rgba(255, 255, 255, 0.20)');
+  grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const texture = new THREE.CanvasTexture(starCanvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createStarfield() {
+  const rand = createSeededRandom(0x5a71b3e9);
+  const positions = new Float32Array(STAR_COUNT * 3);
+  const colors = new Float32Array(STAR_COUNT * 3);
+
+  const coolStar = new THREE.Color('#a4c1eb');
+  const paleBlueStar = new THREE.Color('#c9dcf7');
+  const softWhiteStar = new THREE.Color('#e3eaf6');
+  const col = new THREE.Color();
+
+  for (let i = 0; i < STAR_COUNT; i++) {
+    // Uniform distribution on distant spherical shell (radius 42..96, well outside max zoom)
+    const u = rand() * 2 - 1;
+    const az = rand() * Math.PI * 2;
+    const sinPolar = Math.sqrt(Math.max(0, 1 - u * u));
+    const r = 42 + rand() * 54;
+
+    const idx = i * 3;
+    positions[idx] = r * sinPolar * Math.cos(az);
+    positions[idx + 1] = r * u;
+    positions[idx + 2] = r * sinPolar * Math.sin(az);
+
+    const tintRoll = rand();
+    if (tintRoll < 0.52) {
+      col.copy(coolStar);
+    } else if (tintRoll < 0.84) {
+      col.copy(paleBlueStar);
+    } else {
+      col.copy(softWhiteStar);
+    }
+
+    const luminance = 0.30 + Math.pow(rand(), 1.6) * 0.58;
+    colors[idx] = col.r * luminance;
+    colors[idx + 1] = col.g * luminance;
+    colors[idx + 2] = col.b * luminance;
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+  const starTex = createStarTexture(32);
+  const matOptions = {
+    size: STAR_POINT_SIZE * currentPixelRatio,
+    sizeAttenuation: false,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+  };
+  if (starTex) {
+    matOptions.map = starTex;
+  }
+
+  starMaterial = new THREE.PointsMaterial(matOptions);
+  const points = new THREE.Points(geometry, starMaterial);
+  points.frustumCulled = false;
+  points.renderOrder = -10;
+  scene.add(points);
+}
+
+function createLights() {
+  // 1 HemisphereLight + 1 DirectionalLight, NO shadows (§2.1)
+  const hemiLight = new THREE.HemisphereLight(0xeef4ff, 0x7c8fb5, 1.8);
+  hemiLight.position.set(0, 10, 0);
+  scene.add(hemiLight);
+
+  const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
+  dirLight.position.set(4.5, 6.5, 5.5);
+  dirLight.castShadow = false;
+  scene.add(dirLight);
+}
+
+function computeInitialBoundingRadius(group) {
+  let maxRadius = 0;
+  for (let c = 0; c < group.children.length; c++) {
+    const child = group.children[c];
+    const geo = child && child.geometry;
+    const pos = geo && geo.attributes && geo.attributes.position;
+    if (!pos) continue;
+
+    const ox = child.position ? child.position.x : 0;
+    const oy = child.position ? child.position.y : 0;
+    const oz = child.position ? child.position.z : 0;
+
+    for (let i = 0; i < pos.count; i++) {
+      const r = Math.hypot(pos.getX(i) + ox, pos.getY(i) + oy, pos.getZ(i) + oz);
+      if (Number.isFinite(r) && r > maxRadius) {
+        maxRadius = r;
+      }
+    }
+  }
+  return maxRadius > 0 ? maxRadius : AXIS_HALF_LENGTHS[0];
+}
+
+function createRigidBodyGroup() {
+  rigidBodyGroup = new THREE.Group();
+  rigidBodyGroup.position.set(0, 0, 0);
+  rigidBodyGroup.scale.set(1, 1, 1);
+
+  // Main rigid body: BoxGeometry(1.0, 0.55, 0.25) with 6 distinct face materials
+  const bodyGeo = new THREE.BoxGeometry(BODY_DIM_X, BODY_DIM_Y, BODY_DIM_Z);
+  const bodyMaterials = BODY_FACE_SPECS.map(
+    (spec) =>
+      new THREE.MeshStandardMaterial({
+        color: spec.color,
+        emissive: spec.color,
+        emissiveIntensity: spec.emissiveIntensity,
+        roughness: 0.55,
+        metalness: 0.05,
+      })
+  );
+  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMaterials);
+  bodyMesh.castShadow = false;
+  bodyMesh.receiveShadow = false;
+  rigidBodyGroup.add(bodyMesh);
+
+  // White marker strip along the (+y, +z) long edge so 180° flips are unmistakable
+  const markerGeo = new THREE.BoxGeometry(MARKER_DIM_X, MARKER_DIM_Y, MARKER_DIM_Z);
+  const markerMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.72,
+    roughness: 0.25,
+    metalness: 0.0,
+  });
+  const markerMesh = new THREE.Mesh(markerGeo, markerMat);
+  markerMesh.position.set(MARKER_POS_X, MARKER_POS_Y, MARKER_POS_Z);
+  markerMesh.castShadow = false;
+  markerMesh.receiveShadow = false;
+  rigidBodyGroup.add(markerMesh);
+
+  // 3 principal axis lines fixed in body frame (children of rigidBodyGroup)
+  axisMaterials.length = 0;
+  const axisEndpoints = [
+    [-AXIS_HALF_LENGTHS[0], 0, 0, AXIS_HALF_LENGTHS[0], 0, 0], // Axis 1 (x): 1.70
+    [0, -AXIS_HALF_LENGTHS[1], 0, 0, AXIS_HALF_LENGTHS[1], 0], // Axis 2 (y): 1.25
+    [0, 0, -AXIS_HALF_LENGTHS[2], 0, 0, AXIS_HALF_LENGTHS[2]], // Axis 3 (z): 0.95
+  ];
+
+  for (let i = 0; i < 3; i++) {
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(axisEndpoints[i], 3)
+    );
+    const lineMat = new THREE.LineBasicMaterial({
+      color: AXIS_COLORS[i],
+      transparent: true,
+      opacity: i === 1 ? ACTIVE_AXIS_OPACITY : INACTIVE_AXIS_OPACITY,
+      depthWrite: false,
+    });
+    const line = new THREE.Line(lineGeo, lineMat);
+    line.renderOrder = 1;
+    rigidBodyGroup.add(line);
+    axisMaterials.push(lineMat);
+  }
+
+  scene.add(rigidBodyGroup);
+  boundingRadius0 = computeInitialBoundingRadius(rigidBodyGroup);
+}
+
+function updateCameraTransform() {
+  if (!camera) return;
+  const azRad = azimuthDeg * DEG_TO_RAD;
+  const phiRad = phiDeg * DEG_TO_RAD;
+  const sinPhi = Math.sin(phiRad);
+
+  camera.position.set(
+    distance * sinPhi * Math.sin(azRad),
+    distance * Math.cos(phiRad),
+    distance * sinPhi * Math.cos(azRad)
+  );
+  camera.up.set(0, 1, 0);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+}
+
+function readViewportSize() {
+  const w = Math.max(
+    1,
+    (containerEl && containerEl.clientWidth) ||
+      (typeof window !== 'undefined' && window.innerWidth) ||
+      1280
+  );
+  const h = Math.max(
+    1,
+    (containerEl && containerEl.clientHeight) ||
+      (typeof window !== 'undefined' && window.innerHeight) ||
+      800
+  );
+  const dpr = Math.min(
+    (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+    2
+  );
+  return { w, h, dpr };
+}
+
+function handleResize() {
+  if (!initialized || !containerEl || !renderer || !camera) return;
+
+  const { w, h, dpr } = readViewportSize();
+  if (w === viewportWidth && h === viewportHeight && dpr === currentPixelRatio) {
+    return;
+  }
+
+  viewportWidth = w;
+  viewportHeight = h;
+  currentPixelRatio = dpr;
+
+  renderer.setPixelRatio(currentPixelRatio);
+  renderer.setSize(viewportWidth, viewportHeight, false);
+
+  camera.aspect = viewportWidth / viewportHeight;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+
+  if (starMaterial) {
+    starMaterial.size = STAR_POINT_SIZE * currentPixelRatio;
+  }
+
+  renderer.render(scene, camera);
+}
+
+function init(container) {
+  if (initialized && renderer) {
+    return renderer.domElement;
+  }
+
+  containerEl =
+    container || (typeof document !== 'undefined' ? document.getElementById('gl') : null);
+  if (!containerEl) {
+    throw new Error('TB.View.init: container element not found');
+  }
+
+  const { w, h, dpr } = readViewportSize();
+  viewportWidth = w;
+  viewportHeight = h;
+  currentPixelRatio = dpr;
+
+  scene = new THREE.Scene();
+  scene.background = createBackgroundTexture();
+
+  camera = new THREE.PerspectiveCamera(
+    FOV_DEG,
+    viewportWidth / viewportHeight,
+    NEAR_PLANE,
+    FAR_PLANE
+  );
+  azimuthDeg = INITIAL_AZIMUTH_DEG;
+  phiDeg = INITIAL_PHI_DEG;
+
+  renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.shadowMap.enabled = false;
+  renderer.setPixelRatio(currentPixelRatio);
+  renderer.setSize(viewportWidth, viewportHeight, false);
+
+  const canvas = renderer.domElement;
+  canvas.style.display = 'block';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.touchAction = 'none';
+  containerEl.appendChild(canvas);
+
+  createLights();
+  createStarfield();
+  createRigidBodyGroup();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => {
+      handleResize();
+    });
+    resizeObserver.observe(containerEl);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', handleResize);
+  }
+
+  initialized = true;
+  fitCamera();
+  renderer.render(scene, camera);
+  return canvas;
+}
+
+function fitCamera() {
+  const R = getEffectiveR();
+  const aspect =
+    camera && Number.isFinite(camera.aspect) && camera.aspect > 0
+      ? camera.aspect
+      : viewportWidth / Math.max(1, viewportHeight);
+
+  const vHalfFov = (FOV_DEG * DEG_TO_RAD) * 0.5;
+  const hHalfFov = Math.atan(Math.tan(vHalfFov) * aspect);
+  const minHalfFov = Math.max(0.05, Math.min(vHalfFov, hHalfFov));
+
+  const targetDist = R / Math.sin(minHalfFov);
+  distance = clamp(targetDist, R * ZOOM_MIN_FACTOR, R * ZOOM_MAX_FACTOR);
+  updateCameraTransform();
+}
+
+function orbit(dAzimuth, dPhi) {
+  if (
+    typeof dAzimuth !== 'number' ||
+    typeof dPhi !== 'number' ||
+    !Number.isFinite(dAzimuth) ||
+    !Number.isFinite(dPhi)
+  ) {
+    return;
+  }
+
+  azimuthDeg += dAzimuth * RAD_TO_DEG;
+  phiDeg = clamp(phiDeg + dPhi * RAD_TO_DEG, PHI_MIN_DEG, PHI_MAX_DEG);
+  updateCameraTransform();
+}
+
+function zoom(factor) {
+  if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
+    return;
+  }
+
+  const R = getEffectiveR();
+  distance = clamp(distance / factor, R * ZOOM_MIN_FACTOR, R * ZOOM_MAX_FACTOR);
+  updateCameraTransform();
+}
+
+function getCameraState() {
+  return {
+    azimuth: azimuthDeg,
+    phi: phiDeg,
+    distance,
+  };
+}
+
+function render(state) {
+  if (!initialized || !renderer || !scene || !camera) return;
+
+  if (state && rigidBodyGroup) {
+    const q = state.quaternion;
+    if (
+      q &&
+      q.length >= 4 &&
+      Number.isFinite(q[0]) &&
+      Number.isFinite(q[1]) &&
+      Number.isFinite(q[2]) &&
+      Number.isFinite(q[3])
+    ) {
+      rigidBodyGroup.quaternion.set(q[0], q[1], q[2], q[3]);
+    }
+
+    const axisIdx = state.principalAxis;
+    if (axisIdx === 0 || axisIdx === 1 || axisIdx === 2) {
+      for (let i = 0; i < axisMaterials.length; i++) {
+        const targetOpacity =
+          i === axisIdx ? ACTIVE_AXIS_OPACITY : INACTIVE_AXIS_OPACITY;
+        if (axisMaterials[i].opacity !== targetOpacity) {
+          axisMaterials[i].opacity = targetOpacity;
+        }
+      }
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+const View = Object.freeze({
+  init,
+  fitCamera,
+  orbit,
+  zoom,
+  getCameraState,
+  render,
+});
+
+globalThis.TB = globalThis.TB || {};
+globalThis.TB.View = View;
+})();
+
+// ============================================================================
+// TB.Input & TB.UI (_dzhanibekov_src/input-ui.mjs)
+// ============================================================================
+(() => {
+// TB.Input & TB.UI — pointer/wheel camera controls, HUD wiring, and rAF simulation loop
+
+const ORBIT_RAD_PER_PX = 0.0065;
+const WHEEL_ZOOM_SENSITIVITY = 0.0014;
+const MAX_WHEEL_DELTA_PX = 240;
+const MAX_DT_REAL = 0.05;
+
+const PRESET_BUTTONS = [
+  ['p1', 'btn-p1'],
+  ['p2', 'btn-p2'],
+  ['p3', 'btn-p3'],
+];
+
+// ---------------------------------------------------------------------------
+// TB.Input
+// ---------------------------------------------------------------------------
+
+let detachInput = null;
+
+function attach(canvas, view) {
+  if (!canvas || !view) return;
+
+  if (typeof detachInput === 'function') {
+    detachInput();
+    detachInput = null;
+  }
+
+  /** @type {Map<number, { x: number, y: number }>} */
+  const pointers = new Map();
+  let pinchLocked = false;
+
+  canvas.style.touchAction = 'none';
+
+  function getTwoPointerDistance() {
+    if (pointers.size < 2) return 0;
+    const iter = pointers.values();
+    const a = iter.next().value;
+    const b = iter.next().value;
+    if (!a || !b) return 0;
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+
+  function onPointerDown(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (typeof canvas.setPointerCapture === 'function') {
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {
+        // Ignore capture failure on synthetic PointerEvents.
+      }
+    }
+
+    if (pointers.size >= 2) {
+      pinchLocked = true;
+      canvas.classList.remove('is-dragging');
+    } else if (!pinchLocked) {
+      canvas.classList.add('is-dragging');
+    }
+  }
+
+  function onPointerMove(e) {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
+    if (pointers.size === 1) {
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      if (!pinchLocked && (dx !== 0 || dy !== 0) && typeof view.orbit === 'function') {
+        // view.orbit(dAzimuth, dPhi) takes radians; dPhi > 0 lowers camera.
+        // Dragging down (dy > 0) pulls the body top toward the viewer (camera rises, dPhi < 0).
+        // Dragging right (dx > 0) rotates the body right (dAzimuth < 0).
+        view.orbit(-dx * ORBIT_RAD_PER_PX, -dy * ORBIT_RAD_PER_PX);
+      }
+      return;
+    }
+
+    if (pointers.size === 2) {
+      const prevDist = getTwoPointerDistance();
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+      const currDist = getTwoPointerDistance();
+
+      if (
+        prevDist > 1e-3 &&
+        currDist > 1e-3 &&
+        currDist !== prevDist &&
+        typeof view.zoom === 'function'
+      ) {
+        // view.zoom(factor): factor > 1 zooms in (spreading fingers apart).
+        view.zoom(currDist / prevDist);
+      }
+      return;
+    }
+
+    prev.x = e.clientX;
+    prev.y = e.clientY;
+  }
+
+  function onPointerEnd(e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+
+    if (
+      typeof canvas.hasPointerCapture === 'function' &&
+      canvas.hasPointerCapture(e.pointerId)
+    ) {
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch (_) {
+        // Ignore if capture was already released.
+      }
+    }
+
+    if (pointers.size === 0) {
+      pinchLocked = false;
+      canvas.classList.remove('is-dragging');
+    }
+  }
+
+  function onWheel(e) {
+    e.preventDefault();
+    if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;
+
+    let scale = 1;
+    if (e.deltaMode === 1) {
+      scale = 16;
+    } else if (e.deltaMode === 2) {
+      scale = 120;
+    }
+
+    const deltaPx = Math.max(
+      -MAX_WHEEL_DELTA_PX,
+      Math.min(MAX_WHEEL_DELTA_PX, e.deltaY * scale)
+    );
+    // view.zoom(factor): factor > 1 zooms in.
+    // Wheel up (deltaY < 0) => -deltaPx > 0 => factor > 1 (zoom in).
+    const factor = Math.exp(-deltaPx * WHEEL_ZOOM_SENSITIVITY);
+
+    if (Number.isFinite(factor) && factor > 0 && typeof view.zoom === 'function') {
+      view.zoom(factor);
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerEnd);
+  canvas.addEventListener('pointercancel', onPointerEnd);
+  canvas.addEventListener('lostpointercapture', onPointerEnd);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+
+  detachInput = () => {
+    canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('pointermove', onPointerMove);
+    canvas.removeEventListener('pointerup', onPointerEnd);
+    canvas.removeEventListener('pointercancel', onPointerEnd);
+    canvas.removeEventListener('lostpointercapture', onPointerEnd);
+    canvas.removeEventListener('wheel', onWheel);
+    pointers.clear();
+    pinchLocked = false;
+    canvas.classList.remove('is-dragging');
+  };
+}
+
+const Input = Object.freeze({
+  attach,
+});
+
+// ---------------------------------------------------------------------------
+// TB.UI
+// ---------------------------------------------------------------------------
+
+let initialized = false;
+let rafId = null;
+let lastNow = null;
+let dom = null;
+let draggingSpeedSlider = false;
+
+function cacheDom() {
+  if (dom) return dom;
+
+  const statOmega = document.getElementById('stat-omega');
+  const statDrift = document.getElementById('stat-drift');
+
+  dom = {
+    gl: document.getElementById('gl'),
+    statTime: document.getElementById('stat-time'),
+    statOmega,
+    omegaNums: statOmega
+      ? [
+          statOmega.querySelector('[data-omega="0"]'),
+          statOmega.querySelector('[data-omega="1"]'),
+          statOmega.querySelector('[data-omega="2"]'),
+        ]
+      : [null, null, null],
+    omegaItems: statOmega
+      ? [
+          statOmega.querySelector('[data-omega-item="0"]'),
+          statOmega.querySelector('[data-omega-item="1"]'),
+          statOmega.querySelector('[data-omega-item="2"]'),
+        ]
+      : [null, null, null],
+    statFlips: document.getElementById('stat-flips'),
+    statDrift,
+    driftL: statDrift ? statDrift.querySelector('[data-drift="L"]') : null,
+    driftE: statDrift ? statDrift.querySelector('[data-drift="E"]') : null,
+    presets: PRESET_BUTTONS.map(([id, domId]) => ({
+      id,
+      el: document.getElementById(domId),
+    })),
+    btnPause: document.getElementById('btn-pause'),
+    btnReset: document.getElementById('btn-reset'),
+    btnFit: document.getElementById('btn-fit'),
+    sliderSpeed: document.getElementById('slider-speed'),
+    statSpeed: document.getElementById('stat-speed'),
+  };
+
+  return dom;
+}
+
+function setText(el, text) {
+  if (el && el.textContent !== text) {
+    el.textContent = text;
+  }
+}
+
+function formatSignedFixed(val, digits) {
+  if (!Number.isFinite(val)) return '—';
+  const rounded = Number(val.toFixed(digits));
+  const normalized = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+  const sign = normalized < 0 ? '-' : '+';
+  return `${sign}${Math.abs(normalized).toFixed(digits)}`;
+}
+
+function formatDriftPct(ratio) {
+  if (!Number.isFinite(ratio)) return '—';
+  const pct = Math.abs(ratio) * 100;
+  if (pct === 0) return '0.00e+0%';
+  if (pct < 0.01) return `${pct.toExponential(2)}%`;
+  return `${pct.toFixed(3)}%`;
+}
+
+function syncDOM(state) {
+  if (!state) return;
+  const els = cacheDom();
+
+  const t = Number.isFinite(state.t) ? state.t : 0;
+  const omega = Array.isArray(state.omega) ? state.omega : [0, 0, 0];
+  const flips = Number.isFinite(state.flips) ? Math.trunc(state.flips) : 0;
+  const playing = Boolean(state.playing);
+  const speed = Number.isFinite(state.speed) ? state.speed : 1.0;
+  const principalAxis = Number.isInteger(state.principalAxis) ? state.principalAxis : 1;
+
+  setText(els.statTime, `${t.toFixed(2)} s`);
+  setText(els.statFlips, String(flips));
+
+  const w0 = formatSignedFixed(omega[0], 3);
+  const w1 = formatSignedFixed(omega[1], 3);
+  const w2 = formatSignedFixed(omega[2], 3);
+  if (els.omegaNums[0] && els.omegaNums[1] && els.omegaNums[2]) {
+    setText(els.omegaNums[0], w0);
+    setText(els.omegaNums[1], w1);
+    setText(els.omegaNums[2], w2);
+    for (let i = 0; i < 3; i++) {
+      const item = els.omegaItems[i];
+      if (item) {
+        item.classList.toggle('is-principal', i === principalAxis);
+      }
+    }
+  } else {
+    setText(els.statOmega, `ω1 ${w0} / ω2 ${w1} / ω3 ${w2}`);
+  }
+
+  const driftLText = formatDriftPct(state.driftL);
+  const driftEText = formatDriftPct(state.driftE);
+  if (els.driftL && els.driftE) {
+    setText(els.driftL, driftLText);
+    setText(els.driftE, driftEText);
+  } else {
+    setText(els.statDrift, `|L| ${driftLText} / E ${driftEText}`);
+  }
+
+  for (let i = 0; i < els.presets.length; i++) {
+    const { id, el } = els.presets[i];
+    if (!el) continue;
+    const isActive = state.preset === id;
+    el.classList.toggle('is-active', isActive);
+    const pressed = isActive ? 'true' : 'false';
+    if (el.getAttribute('aria-pressed') !== pressed) {
+      el.setAttribute('aria-pressed', pressed);
+    }
+  }
+
+  if (els.btnPause) {
+    setText(els.btnPause, playing ? '一時停止' : '再開');
+    els.btnPause.classList.toggle('is-paused', !playing);
+    const pausedAttr = playing ? 'false' : 'true';
+    if (els.btnPause.getAttribute('aria-pressed') !== pausedAttr) {
+      els.btnPause.setAttribute('aria-pressed', pausedAttr);
+    }
+  }
+
+  setText(els.statSpeed, `${speed.toFixed(2)}×`);
+
+  if (els.sliderSpeed && !draggingSpeedSlider) {
+    const currentSliderVal = parseFloat(els.sliderSpeed.value);
+    if (!Number.isFinite(currentSliderVal) || Math.abs(currentSliderVal - speed) > 1e-6) {
+      els.sliderSpeed.value = String(speed);
+    }
+  }
+}
+
+function sync() {
+  const TB = globalThis.TB;
+  if (!TB || !TB.Rigid || typeof TB.Rigid.getState !== 'function') return;
+  syncDOM(TB.Rigid.getState());
+}
+
+function renderAndSync() {
+  const TB = globalThis.TB;
+  if (!TB || !TB.Rigid || typeof TB.Rigid.getState !== 'function') return;
+  const state = TB.Rigid.getState();
+  if (TB.View && typeof TB.View.render === 'function') {
+    TB.View.render(state);
+  }
+  syncDOM(state);
+}
+
+function bindEvents() {
+  const els = cacheDom();
+
+  for (let i = 0; i < els.presets.length; i++) {
+    const { id, el } = els.presets[i];
+    if (!el) continue;
+    el.addEventListener('click', () => {
+      const TB = globalThis.TB;
+      if (!TB || !TB.Rigid || typeof TB.Rigid.setPreset !== 'function') return;
+      TB.Rigid.setPreset(id);
+      renderAndSync();
+    });
+  }
+
+  if (els.btnPause) {
+    els.btnPause.addEventListener('click', () => {
+      const TB = globalThis.TB;
+      if (!TB || !TB.Rigid || typeof TB.Rigid.getState !== 'function') return;
+      const state = TB.Rigid.getState();
+      if (typeof TB.Rigid.setPlaying === 'function') {
+        TB.Rigid.setPlaying(!state.playing);
+      }
+      renderAndSync();
+    });
+  }
+
+  if (els.btnReset) {
+    els.btnReset.addEventListener('click', () => {
+      const TB = globalThis.TB;
+      if (!TB || !TB.Rigid || typeof TB.Rigid.reset !== 'function') return;
+      TB.Rigid.reset();
+      renderAndSync();
+    });
+  }
+
+  if (els.btnFit) {
+    els.btnFit.addEventListener('click', () => {
+      const TB = globalThis.TB;
+      if (!TB || !TB.View || typeof TB.View.fitCamera !== 'function') return;
+      TB.View.fitCamera();
+      renderAndSync();
+    });
+  }
+
+  if (els.sliderSpeed) {
+    const clearDrag = () => {
+      if (draggingSpeedSlider) {
+        draggingSpeedSlider = false;
+        sync();
+      }
+    };
+
+    els.sliderSpeed.addEventListener('pointerdown', () => {
+      draggingSpeedSlider = true;
+    });
+    window.addEventListener('pointerup', clearDrag);
+    window.addEventListener('pointercancel', clearDrag);
+    window.addEventListener('blur', clearDrag);
+
+    const onSpeedInput = () => {
+      const TB = globalThis.TB;
+      if (!TB || !TB.Rigid || typeof TB.Rigid.setSpeed !== 'function') return;
+      const val = parseFloat(els.sliderSpeed.value);
+      if (!Number.isFinite(val)) return;
+      TB.Rigid.setSpeed(val);
+      sync();
+    };
+
+    els.sliderSpeed.addEventListener('input', onSpeedInput);
+    els.sliderSpeed.addEventListener('change', () => {
+      onSpeedInput();
+      clearDrag();
+    });
+  }
+}
+
+function tick(now) {
+  const dt = lastNow === null
+    ? 0
+    : Math.min(MAX_DT_REAL, Math.max(0, (now - lastNow) / 1000));
+  lastNow = now;
+
+  const TB = globalThis.TB;
+  if (TB && TB.Rigid && typeof TB.Rigid.getState === 'function') {
+    const before = TB.Rigid.getState();
+    const speed = Number.isFinite(before.speed) ? before.speed : 1.0;
+    if (typeof TB.Rigid.step === 'function') {
+      TB.Rigid.step(dt * speed);
+    }
+    const state = TB.Rigid.getState();
+    if (TB.View && typeof TB.View.render === 'function') {
+      TB.View.render(state);
+    }
+    syncDOM(state);
+  }
+
+  rafId = window.requestAnimationFrame(tick);
+}
+
+function init() {
+  const els = cacheDom();
+  if (initialized) {
+    renderAndSync();
+    return;
+  }
+
+  const TB = globalThis.TB;
+  if (!TB || !TB.View || typeof TB.View.init !== 'function') {
+    throw new Error('TB.UI.init: TB.View.init is required');
+  }
+  if (!TB.Rigid || typeof TB.Rigid.getState !== 'function') {
+    throw new Error('TB.UI.init: TB.Rigid is required');
+  }
+  if (!els.gl) {
+    throw new Error('TB.UI.init: #gl container not found');
+  }
+
+  const canvas = TB.View.init(els.gl);
+  if (TB.Input && typeof TB.Input.attach === 'function') {
+    TB.Input.attach(canvas, TB.View);
+  }
+
+  initialized = true;
+  bindEvents();
+  renderAndSync();
+
+  lastNow = null;
+  if (rafId === null) {
+    rafId = window.requestAnimationFrame(tick);
+  }
+}
+
+const UI = Object.freeze({
+  init,
+  sync,
+});
+
+globalThis.TB = globalThis.TB || {};
+globalThis.TB.Input = Input;
+globalThis.TB.UI = UI;
+})();
+
+// ============================================================================
+// Bootstrap (§4, §10)
+// ============================================================================
+(() => {
+  const boot = () => {
+    window.TB.UI.init();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
