@@ -1,0 +1,1873 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>浸透する王冠</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Mono:wght@400;500;600&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg-top: #0B1120;
+      --bg-bottom: #05070F;
+      --panel-bg: rgba(7, 12, 26, 0.76);
+      --panel-border: rgba(142, 178, 240, 0.18);
+      --panel-highlight: rgba(214, 230, 255, 0.08);
+      --well-bg: rgba(5, 8, 20, 0.56);
+      --well-border: rgba(142, 178, 240, 0.14);
+      --divider: rgba(142, 178, 240, 0.14);
+      --text-primary: #EEF4FF;
+      --text-secondary: rgba(190, 208, 238, 0.84);
+      --text-muted: rgba(164, 184, 218, 0.72);
+      --gold: #FFB454;
+      --gold-soft: rgba(255, 180, 84, 0.20);
+      --gold-border: rgba(255, 180, 84, 0.68);
+      --steel: #3E6E8E;
+      --steel-bright: #6FA6CA;
+      --accent: #59C2FF;
+      --btn-bg: rgba(18, 30, 58, 0.72);
+      --btn-bg-hover: rgba(30, 48, 90, 0.86);
+      --btn-border: rgba(148, 182, 242, 0.22);
+      --font-sans: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "Noto Sans Mono CJK JP", "Noto Sans Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "Menlo", monospace;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      background-color: var(--bg-bottom);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    #cv-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+    }
+
+    #cv-container canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    #cv-container canvas.is-dragging {
+      cursor: grabbing;
+    }
+
+    .title-stage {
+      position: fixed;
+      top: max(18px, env(safe-area-inset-top));
+      left: 0;
+      right: 0;
+      z-index: 12;
+      pointer-events: none;
+      text-align: center;
+      padding: 0 16px;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-weight: 900;
+      font-size: clamp(36px, 6.5vw, 68px);
+      line-height: 1.08;
+      letter-spacing: 0.08em;
+      text-indent: 0.08em;
+      color: #F4F7FF;
+      white-space: nowrap;
+      text-shadow:
+        0 2px 18px rgba(5, 7, 15, 0.92),
+        0 6px 32px rgba(5, 7, 15, 0.72),
+        0 0 28px rgba(255, 180, 84, 0.16);
+    }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      padding:
+        max(16px, env(safe-area-inset-top))
+        max(16px, env(safe-area-inset-right))
+        max(16px, env(safe-area-inset-bottom))
+        max(16px, env(safe-area-inset-left));
+      gap: 16px;
+    }
+
+    .hud-panel {
+      pointer-events: auto;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      box-shadow:
+        0 12px 32px rgba(2, 4, 14, 0.56),
+        inset 0 1px 0 var(--panel-highlight);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      padding: 13px 14px;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .hud-info {
+      width: 266px;
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .hud-controls {
+      width: 278px;
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .status-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .status-label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      letter-spacing: 0.02em;
+    }
+
+    .span-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 64px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.45;
+      letter-spacing: 0.04em;
+      background: rgba(62, 110, 142, 0.22);
+      border: 1px solid rgba(142, 178, 240, 0.28);
+      color: rgba(196, 214, 242, 0.88);
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .span-badge.is-spanning {
+      background: rgba(255, 180, 84, 0.22);
+      border-color: rgba(255, 180, 84, 0.74);
+      color: #FFD596;
+      font-weight: 700;
+      box-shadow: 0 0 12px rgba(255, 180, 84, 0.24);
+    }
+
+    .stats {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .stat-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 19px;
+    }
+
+    .stat-label {
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .stat-value {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .hud-divider {
+      height: 1px;
+      background: var(--divider);
+      margin: 0;
+      border: 0;
+    }
+
+    .color-legend {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .color-legend-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--text-secondary);
+    }
+
+    .swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex: 0 0 auto;
+    }
+
+    .swatch--gold {
+      background: var(--gold);
+      box-shadow: 0 0 7px rgba(255, 180, 84, 0.65);
+    }
+
+    .swatch--steel {
+      background: var(--steel);
+      box-shadow: 0 0 6px rgba(62, 110, 142, 0.6);
+    }
+
+    .ref-line {
+      margin: 0;
+      padding-top: 7px;
+      border-top: 1px solid var(--divider);
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10.5px;
+      line-height: 1.48;
+      color: var(--text-muted);
+      letter-spacing: 0.01em;
+    }
+
+    .slider-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .slider-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .slider-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    .slider-output {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .slider-track-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+
+    .slider-pc-mark {
+      position: absolute;
+      left: calc(8px + (100% - 16px) * 0.461714);
+      top: 50%;
+      width: 2px;
+      height: 12px;
+      transform: translate(-50%, -50%);
+      border-radius: 1px;
+      background: rgba(255, 180, 84, 0.72);
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .slider-input {
+      position: relative;
+      z-index: 2;
+      appearance: none;
+      -webkit-appearance: none;
+      width: 100%;
+      height: 24px;
+      margin: 0;
+      background: transparent;
+      cursor: pointer;
+      touch-action: pan-x;
+    }
+
+    .slider-input::-webkit-slider-runnable-track {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(152, 184, 238, 0.24);
+    }
+
+    .slider-input::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      margin-top: -6px;
+      border-radius: 50%;
+      background: #F4F7FF;
+      border: 2px solid var(--gold);
+      box-shadow: 0 0 8px rgba(255, 180, 84, 0.48);
+      transition: transform 0.12s ease, background-color 0.12s ease;
+    }
+
+    .slider-input:hover::-webkit-slider-thumb {
+      transform: scale(1.1);
+      background: #FFFFFF;
+    }
+
+    .slider-input::-moz-range-track {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(152, 184, 238, 0.24);
+      border: 0;
+    }
+
+    .slider-input::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #F4F7FF;
+      border: 2px solid var(--gold);
+      box-shadow: 0 0 8px rgba(255, 180, 84, 0.48);
+      transition: transform 0.12s ease, background-color 0.12s ease;
+    }
+
+    .slider-input:hover::-moz-range-thumb {
+      transform: scale(1.1);
+      background: #FFFFFF;
+    }
+
+    .slider-scale {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10px;
+      color: var(--text-muted);
+      line-height: 1.2;
+    }
+
+    .slider-scale-pc {
+      color: rgba(255, 198, 122, 0.85);
+    }
+
+    .preset-group {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      background: var(--well-bg);
+      border: 1px solid var(--well-border);
+      border-radius: 9px;
+    }
+
+    .preset-btn,
+    .action-btn {
+      appearance: none;
+      -webkit-appearance: none;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.2;
+      color: var(--text-primary);
+      border-radius: 7px;
+      min-height: 34px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+    }
+
+    .preset-btn {
+      padding: 6px 4px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+    }
+
+    .preset-btn:hover {
+      background: rgba(148, 182, 242, 0.10);
+      color: var(--text-primary);
+    }
+
+    .preset-btn.is-active,
+    .preset-btn[aria-pressed="true"] {
+      background: rgba(94, 158, 204, 0.24);
+      border-color: rgba(120, 186, 232, 0.66);
+      color: #F2F9FF;
+      font-weight: 700;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    .preset-btn--mid.is-active,
+    .preset-btn--mid[aria-pressed="true"] {
+      background: var(--gold-soft);
+      border-color: var(--gold-border);
+      color: #FFF6E8;
+    }
+
+    .action-group {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .action-btn {
+      padding: 6px 8px;
+      background: var(--btn-bg);
+      border: 1px solid var(--btn-border);
+    }
+
+    .action-btn:hover {
+      background: var(--btn-bg-hover);
+      border-color: rgba(164, 196, 250, 0.38);
+    }
+
+    .action-btn:active,
+    .preset-btn:active {
+      transform: translateY(1px);
+    }
+
+    .action-btn--pour {
+      grid-column: 1 / -1;
+      background: rgba(255, 180, 84, 0.18);
+      border-color: rgba(255, 180, 84, 0.56);
+      color: #FFF6E8;
+      font-weight: 700;
+    }
+
+    .action-btn--pour:hover {
+      background: rgba(255, 180, 84, 0.28);
+      border-color: rgba(255, 196, 118, 0.78);
+    }
+
+    .action-btn--pour.is-pouring {
+      background: rgba(56, 134, 224, 0.34);
+      border-color: rgba(89, 194, 255, 0.72);
+      color: #F0FAFF;
+    }
+
+    .action-btn--pour.is-pouring:hover {
+      background: rgba(66, 148, 240, 0.44);
+      border-color: rgba(120, 210, 255, 0.86);
+    }
+
+    .preset-btn:focus-visible,
+    .action-btn:focus-visible,
+    .slider-input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .hint-line {
+      margin: 0;
+      padding-top: 8px;
+      border-top: 1px solid var(--divider);
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--text-muted);
+      text-align: center;
+      letter-spacing: 0.01em;
+    }
+
+    @media (pointer: coarse) {
+      .preset-btn,
+      .action-btn {
+        min-height: 40px;
+        font-size: 13px;
+      }
+
+      .slider-input {
+        height: 30px;
+      }
+
+      .slider-pc-mark {
+        left: calc(11px + (100% - 22px) * 0.461714);
+      }
+
+      .slider-input::-webkit-slider-thumb {
+        width: 22px;
+        height: 22px;
+        margin-top: -9px;
+      }
+
+      .slider-input::-moz-range-thumb {
+        width: 22px;
+        height: 22px;
+      }
+    }
+
+    @media (min-width: 721px) and (max-width: 900px) {
+      .hud-info {
+        width: 244px;
+      }
+
+      .hud-controls {
+        width: 254px;
+      }
+    }
+
+    @media (min-width: 721px) and (max-height: 680px) {
+      .hud-panel {
+        padding: 10px 12px;
+      }
+
+      .hud-info,
+      .hud-controls {
+        gap: 7px;
+      }
+
+      .stats {
+        gap: 3px;
+      }
+
+      .preset-btn,
+      .action-btn {
+        min-height: 30px;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .title-stage {
+        top: max(12px, env(safe-area-inset-top));
+      }
+
+      .hud {
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
+        padding:
+          calc(max(12px, env(safe-area-inset-top)) + 48px)
+          max(10px, env(safe-area-inset-right))
+          max(10px, env(safe-area-inset-bottom))
+          max(10px, env(safe-area-inset-left));
+        gap: 8px;
+      }
+
+      .hud-panel {
+        width: 100%;
+        max-width: 480px;
+        padding: 9px 11px;
+      }
+
+      .hud-info {
+        gap: 6px;
+      }
+
+      .hud-controls {
+        gap: 7px;
+      }
+
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 3px 12px;
+      }
+
+      .stat-value {
+        font-size: 12px;
+      }
+
+      .color-legend {
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+      }
+
+      .ref-line {
+        padding-top: 5px;
+        font-size: 10px;
+        line-height: 1.38;
+      }
+
+      .action-group {
+        grid-template-columns: 1.1fr 1fr 0.95fr;
+      }
+
+      .action-btn--pour {
+        grid-column: auto;
+      }
+
+      .hint-line {
+        padding-top: 6px;
+        font-size: 10.5px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="cv-container"></div>
+
+  <header class="title-stage">
+    <h1 class="hero-title">浸透する王冠</h1>
+  </header>
+
+  <div class="hud">
+    <section class="hud-panel hud-info" aria-label="計測情報">
+      <div class="status-header">
+        <span class="status-label">上下貫通</span>
+        <span class="span-badge is-spanning" id="hud-span" aria-live="polite">貫通</span>
+      </div>
+
+      <div class="stats">
+        <div class="stat-row">
+          <span class="stat-label">占有率 p</span>
+          <span class="stat-value" id="hud-p">0.3500</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">占有数</span>
+          <span class="stat-value" id="hud-occ">1415 / 4096</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">最大クラスタ</span>
+          <span class="stat-value" id="hud-largest">604</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">クラスタ数</span>
+          <span class="stat-value" id="hud-clusters">192</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">配置 seed</span>
+          <span class="stat-value" id="seed-val">14</span>
+        </div>
+      </div>
+
+      <hr class="hud-divider">
+
+      <ul class="color-legend" aria-label="クラスタ色凡例">
+        <li class="color-legend-item">
+          <span class="swatch swatch--gold" aria-hidden="true"></span>
+          <span>金：貫通／最大クラスタ</span>
+        </li>
+        <li class="color-legend-item">
+          <span class="swatch swatch--steel" aria-hidden="true"></span>
+          <span>青：その他のクラスタ</span>
+        </li>
+      </ul>
+
+      <p class="ref-line" id="ref-line">無限格子の閾値 pc ≈ 0.3116（既知の数値計算値）／ 初期配置（seed 14）の貫通点 p* = 0.3112</p>
+    </section>
+
+    <section class="hud-panel hud-controls" aria-label="操作パネル">
+      <div class="slider-group">
+        <div class="slider-header">
+          <label class="slider-label" for="rng-p">占有率 p</label>
+          <output class="slider-output" id="p-val" for="rng-p">0.3500</output>
+        </div>
+        <div class="slider-track-wrap">
+          <span class="slider-pc-mark" aria-hidden="true"></span>
+          <input class="slider-input" type="range" id="rng-p" min="0.15" max="0.50" step="0.0001" value="0.3500">
+        </div>
+        <div class="slider-scale" aria-hidden="true">
+          <span>0.15</span>
+          <span class="slider-scale-pc">pc 0.3116</span>
+          <span>0.50</span>
+        </div>
+      </div>
+
+      <div class="preset-group" role="group" aria-label="プリセット">
+        <button type="button" class="preset-btn" id="btn-p-low" aria-pressed="false" title="p = 0.2200">薄い</button>
+        <button type="button" class="preset-btn preset-btn--mid" id="btn-p-mid" aria-pressed="false" title="p = 0.3116">臨界</button>
+        <button type="button" class="preset-btn" id="btn-p-high" aria-pressed="false" title="p = 0.4200">濃い</button>
+      </div>
+
+      <div class="action-group" role="group" aria-label="操作">
+        <button type="button" class="action-btn action-btn--pour" id="btn-pour" aria-pressed="false">注ぐ</button>
+        <button type="button" class="action-btn" id="btn-seed">別の配置</button>
+        <button type="button" class="action-btn" id="btn-reset">リセット</button>
+      </div>
+
+      <p class="hint-line">ドラッグ：視点／ホイール：ズーム</p>
+    </section>
+  </div>
+
+  <script type="module">
+import * as THREE from 'three';
+
+window.TB = window.TB || {};
+
+// tb-perc.js
+(() => {
+  const N = 16;
+  const NN = N * N;
+  const TOTAL = N * N * N;
+  const PC_REF = 0.3116;
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function priorities(seed) {
+    const rng = mulberry32(seed);
+    const out = new Float64Array(TOTAL);
+    for (let i = 0; i < TOTAL; i++) {
+      out[i] = rng();
+    }
+    return out;
+  }
+
+  function analyze(seed, p) {
+    const pc = p <= 0 ? 0 : p >= 1 ? 1 : p;
+    const r = priorities(seed);
+    const labels = new Int32Array(TOTAL);
+    labels.fill(-1);
+
+    const queue = new Int32Array(TOTAL);
+    let occupiedCount = 0;
+    let clusterCount = 0;
+    let largestSize = 0;
+    let largestId = -1;
+    let spanning = false;
+
+    for (let start = 0; start < TOTAL; start++) {
+      if (r[start] >= pc || labels[start] !== -1) continue;
+
+      const id = clusterCount++;
+      let head = 0;
+      let tail = 0;
+      labels[start] = id;
+      queue[tail++] = start;
+
+      let touchesBottom = false;
+      let touchesTop = false;
+
+      while (head < tail) {
+        const cur = queue[head++];
+        const x = cur & 15;
+        const z = (cur >> 4) & 15;
+        const y = cur >> 8;
+
+        if (y === 0) touchesBottom = true;
+        if (y === 15) touchesTop = true;
+
+        if (x > 0) {
+          const nb = cur - 1;
+          if (r[nb] < pc && labels[nb] === -1) { labels[nb] = id; queue[tail++] = nb; }
+        }
+        if (x < 15) {
+          const nb = cur + 1;
+          if (r[nb] < pc && labels[nb] === -1) { labels[nb] = id; queue[tail++] = nb; }
+        }
+        if (z > 0) {
+          const nb = cur - N;
+          if (r[nb] < pc && labels[nb] === -1) { labels[nb] = id; queue[tail++] = nb; }
+        }
+        if (z < 15) {
+          const nb = cur + N;
+          if (r[nb] < pc && labels[nb] === -1) { labels[nb] = id; queue[tail++] = nb; }
+        }
+        if (y > 0) {
+          const nb = cur - NN;
+          if (r[nb] < pc && labels[nb] === -1) { labels[nb] = id; queue[tail++] = nb; }
+        }
+        if (y < 15) {
+          const nb = cur + NN;
+          if (r[nb] < pc && labels[nb] === -1) { labels[nb] = id; queue[tail++] = nb; }
+        }
+      }
+
+      const size = tail;
+      occupiedCount += size;
+      if (touchesBottom && touchesTop) spanning = true;
+      if (size > largestSize) {
+        largestSize = size;
+        largestId = id;
+      }
+    }
+
+    return {
+      p: pc,
+      occupiedCount,
+      clusterCount,
+      largestSize,
+      largestId,
+      spanning,
+      labels,
+    };
+  }
+
+  (globalThis.TB = globalThis.TB || {}).Perc = {
+    N,
+    PC_REF,
+    priorities,
+    analyze,
+  };
+})();
+
+// tb-view.js
+(() => {
+  'use strict';
+
+  const N = 16;
+  const LAYER_SIZE = N * N; // 256
+  const SITE_COUNT = N * N * N; // 4096
+  const HALF_OFFSET = (N - 1) * 0.5; // 7.5
+
+  const DEG_TO_RAD = Math.PI / 180;
+  const RAD_TO_DEG = 180 / Math.PI;
+
+  const FOV_DEG = 42;
+  const NEAR_PLANE = 0.1;
+  const FAR_PLANE = 600;
+
+  const INITIAL_AZIMUTH_DEG = 35;
+  const INITIAL_PHI_DEG = 62;
+  const PHI_MIN_DEG = 15;
+  const PHI_MAX_DEG = 165;
+
+  const R0 = Math.sqrt(3) * 8;
+  const FIT_MARGIN = 1.07;
+  const ZOOM_MIN_FACTOR = 0.6;
+  const ZOOM_MAX_FACTOR = 3.0;
+
+  const BG_COLOR_TOP = '#0B1120';
+  const BG_COLOR_BOTTOM = '#05070F';
+  const STAR_COUNT = 200;
+  const STAR_SEED = 999;
+  const STAR_POINT_SIZE = 2.6;
+
+  const SKELETON_CUBE_SIZE = 0.30;
+  const SKELETON_OPACITY = 0.05;
+  const OCCUPIED_CUBE_SIZE = 0.86;
+
+  // Base sRGB channels for non-gold clusters (#3E6E8E)
+  const OTHER_BASE_R = 0x3e / 255;
+  const OTHER_BASE_G = 0x6e / 255;
+  const OTHER_BASE_B = 0x8e / 255;
+
+  const WHITE_COLOR = new THREE.Color().setRGB(1, 1, 1, THREE.SRGBColorSpace);
+  const GOLD_COLOR = new THREE.Color().setRGB(
+    0xff / 255,
+    0xb4 / 255,
+    0x54 / 255,
+    THREE.SRGBColorSpace
+  );
+  const INIT_OTHER_COLOR = new THREE.Color().setRGB(
+    OTHER_BASE_R,
+    OTHER_BASE_G,
+    OTHER_BASE_B,
+    THREE.SRGBColorSpace
+  );
+
+  // Lattice coordinate mapping (§2):
+  // idx = x + 16*z + 256*y -> world (x - 7.5, y - 7.5, z - 7.5)
+  const SITE_X = new Float32Array(SITE_COUNT);
+  const SITE_Y = new Float32Array(SITE_COUNT);
+  const SITE_Z = new Float32Array(SITE_COUNT);
+  for (let y = 0; y < N; y++) {
+    for (let z = 0; z < N; z++) {
+      for (let x = 0; x < N; x++) {
+        const idx = x + N * z + LAYER_SIZE * y;
+        SITE_X[idx] = x - HALF_OFFSET;
+        SITE_Y[idx] = y - HALF_OFFSET;
+        SITE_Z[idx] = z - HALF_OFFSET;
+      }
+    }
+  }
+
+  let initialized = false;
+  let containerEl = null;
+  let renderer = null;
+  let scene = null;
+  let camera = null;
+  let resizeObserver = null;
+
+  let viewportWidth = 1000;
+  let viewportHeight = 1000;
+  let currentPixelRatio = 1;
+
+  let azimuthDeg = INITIAL_AZIMUTH_DEG;
+  let phiDeg = INITIAL_PHI_DEG;
+  let distance = (R0 / Math.sin((FOV_DEG * DEG_TO_RAD) * 0.5)) * FIT_MARGIN;
+
+  let starMaterial = null;
+  let occupiedMesh = null;
+
+  const dummyMatrix = new THREE.Matrix4();
+  const tmpColor = new THREE.Color();
+
+  function clamp(val, min, max) {
+    return Math.min(max, Math.max(min, val));
+  }
+
+  // Exact §2 mulberry32 PRNG (deterministic)
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function readViewportSize() {
+    let w = 0;
+    let h = 0;
+    if (containerEl) {
+      w = containerEl.clientWidth;
+      h = containerEl.clientHeight;
+      if ((!w || !h) && typeof containerEl.getBoundingClientRect === 'function') {
+        const rect = containerEl.getBoundingClientRect();
+        if (!w) w = Math.round(rect.width);
+        if (!h) h = Math.round(rect.height);
+      }
+    }
+    if (!w) {
+      w = (typeof window !== 'undefined' && window.innerWidth) || 1000;
+    }
+    if (!h) {
+      h = (typeof window !== 'undefined' && window.innerHeight) || 1000;
+    }
+    const dpr = Math.min(
+      (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+      2
+    );
+    return {
+      w: Math.max(1, w),
+      h: Math.max(1, h),
+      dpr,
+    };
+  }
+
+  function createBackgroundTexture() {
+    const bgCanvas = document.createElement('canvas');
+    bgCanvas.width = 32;
+    bgCanvas.height = 512;
+    const ctx = bgCanvas.getContext('2d');
+    if (!ctx) {
+      return new THREE.Color(BG_COLOR_TOP);
+    }
+    const grad = ctx.createLinearGradient(0, 0, 0, bgCanvas.height);
+    grad.addColorStop(0.0, BG_COLOR_TOP);
+    grad.addColorStop(1.0, BG_COLOR_BOTTOM);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
+
+    const texture = new THREE.CanvasTexture(bgCanvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  function createStarTexture(size) {
+    const starCanvas = document.createElement('canvas');
+    starCanvas.width = size;
+    starCanvas.height = size;
+    const ctx = starCanvas.getContext('2d');
+    if (!ctx) return null;
+
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.78)');
+    grad.addColorStop(0.62, 'rgba(255, 255, 255, 0.20)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    const texture = new THREE.CanvasTexture(starCanvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  function createStarfield() {
+    const rand = mulberry32(STAR_SEED);
+    const positions = new Float32Array(STAR_COUNT * 3);
+    const colors = new Float32Array(STAR_COUNT * 3);
+
+    const coolStar = new THREE.Color('#a4c1eb');
+    const paleBlueStar = new THREE.Color('#c9dcf7');
+    const softWhiteStar = new THREE.Color('#e3eaf6');
+    const col = new THREE.Color();
+
+    for (let i = 0; i < STAR_COUNT; i++) {
+      // Uniform distribution on distant spherical shell well outside zoom range
+      const u = rand() * 2 - 1;
+      const az = rand() * Math.PI * 2;
+      const sinPolar = Math.sqrt(Math.max(0, 1 - u * u));
+      const r = 160 + rand() * 80;
+
+      const idx = i * 3;
+      positions[idx] = r * sinPolar * Math.cos(az);
+      positions[idx + 1] = r * u;
+      positions[idx + 2] = r * sinPolar * Math.sin(az);
+
+      const tintRoll = rand();
+      if (tintRoll < 0.52) {
+        col.copy(coolStar);
+      } else if (tintRoll < 0.84) {
+        col.copy(paleBlueStar);
+      } else {
+        col.copy(softWhiteStar);
+      }
+
+      const luminance = 0.28 + Math.pow(rand(), 1.6) * 0.56;
+      colors[idx] = col.r * luminance;
+      colors[idx + 1] = col.g * luminance;
+      colors[idx + 2] = col.b * luminance;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const starTex = createStarTexture(32);
+    const matOptions = {
+      size: STAR_POINT_SIZE * currentPixelRatio,
+      sizeAttenuation: false,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.60,
+      depthWrite: false,
+    };
+    if (starTex) {
+      matOptions.map = starTex;
+    }
+
+    starMaterial = new THREE.PointsMaterial(matOptions);
+    const points = new THREE.Points(geometry, starMaterial);
+    points.frustumCulled = false;
+    points.renderOrder = -10;
+    scene.add(points);
+  }
+
+  function createLights() {
+    const hemiLight = new THREE.HemisphereLight(0xeef4ff, 0x7c8fb5, 1.8);
+    hemiLight.position.set(0, 30, 0);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    dirLight.position.set(13.5, 19.5, 16.5);
+    dirLight.castShadow = false;
+    scene.add(dirLight);
+  }
+
+  function createLatticeMeshes() {
+    // 1. Skeleton InstancedMesh: 4096 subtle lattice guide cubes (side 0.30)
+    const skelGeo = new THREE.BoxGeometry(
+      SKELETON_CUBE_SIZE,
+      SKELETON_CUBE_SIZE,
+      SKELETON_CUBE_SIZE
+    );
+    const skelMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: SKELETON_OPACITY,
+      depthWrite: false,
+    });
+    const skeletonMesh = new THREE.InstancedMesh(skelGeo, skelMat, SITE_COUNT);
+    for (let i = 0; i < SITE_COUNT; i++) {
+      dummyMatrix.makeTranslation(SITE_X[i], SITE_Y[i], SITE_Z[i]);
+      skeletonMesh.setMatrixAt(i, dummyMatrix);
+      skeletonMesh.setColorAt(i, WHITE_COLOR);
+    }
+    skeletonMesh.instanceMatrix.needsUpdate = true;
+    if (skeletonMesh.instanceColor) {
+      skeletonMesh.instanceColor.needsUpdate = true;
+    }
+    skeletonMesh.frustumCulled = false;
+    skeletonMesh.renderOrder = 1;
+    scene.add(skeletonMesh);
+
+    // 2. Occupied InstancedMesh: capacity 4096 matte cubes (side 0.86)
+    const occGeo = new THREE.BoxGeometry(
+      OCCUPIED_CUBE_SIZE,
+      OCCUPIED_CUBE_SIZE,
+      OCCUPIED_CUBE_SIZE
+    );
+    const occMat = new THREE.MeshStandardMaterial({
+      roughness: 0.85,
+      metalness: 0,
+      color: 0xffffff,
+    });
+    occupiedMesh = new THREE.InstancedMesh(occGeo, occMat, SITE_COUNT);
+    for (let i = 0; i < SITE_COUNT; i++) {
+      dummyMatrix.makeTranslation(SITE_X[i], SITE_Y[i], SITE_Z[i]);
+      occupiedMesh.setMatrixAt(i, dummyMatrix);
+      occupiedMesh.setColorAt(i, INIT_OTHER_COLOR);
+    }
+    occupiedMesh.instanceMatrix.needsUpdate = true;
+    if (occupiedMesh.instanceColor) {
+      occupiedMesh.instanceColor.needsUpdate = true;
+    }
+    occupiedMesh.count = 0;
+    occupiedMesh.frustumCulled = false;
+    occupiedMesh.renderOrder = 0;
+    scene.add(occupiedMesh);
+  }
+
+  function computeFitDistance() {
+    const aspect =
+      camera && Number.isFinite(camera.aspect) && camera.aspect > 0
+        ? camera.aspect
+        : viewportWidth / Math.max(1, viewportHeight);
+    const vHalfFov = (FOV_DEG * DEG_TO_RAD) * 0.5;
+    const hHalfFov = Math.atan(Math.tan(vHalfFov) * aspect);
+    const minHalfFov = Math.max(0.05, Math.min(vHalfFov, hHalfFov));
+    return (R0 / Math.sin(minHalfFov)) * FIT_MARGIN;
+  }
+
+  function updateCameraTransform() {
+    if (!camera) return;
+    const azRad = azimuthDeg * DEG_TO_RAD;
+    const phiRad = phiDeg * DEG_TO_RAD;
+    const sinPhi = Math.sin(phiRad);
+
+    camera.position.set(
+      distance * sinPhi * Math.sin(azRad),
+      distance * Math.cos(phiRad),
+      distance * sinPhi * Math.cos(azRad)
+    );
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+  }
+
+  function renderCurrent() {
+    if (!initialized || !renderer || !scene || !camera) return;
+    renderer.render(scene, camera);
+  }
+
+  function handleResize() {
+    if (!initialized || !containerEl || !renderer || !camera) return;
+
+    const { w, h, dpr } = readViewportSize();
+    const sizeChanged = w !== viewportWidth || h !== viewportHeight;
+    const dprChanged = dpr !== currentPixelRatio;
+    if (!sizeChanged && !dprChanged) {
+      return;
+    }
+
+    viewportWidth = w;
+    viewportHeight = h;
+    currentPixelRatio = dpr;
+
+    renderer.setPixelRatio(currentPixelRatio);
+    renderer.setSize(viewportWidth, viewportHeight, false);
+
+    if (starMaterial) {
+      starMaterial.size = STAR_POINT_SIZE * currentPixelRatio;
+    }
+
+    if (sizeChanged) {
+      camera.aspect = viewportWidth / viewportHeight;
+      camera.updateProjectionMatrix();
+      fitCamera();
+    } else {
+      renderCurrent();
+    }
+  }
+
+  function findGoldClusterId(analysis) {
+    if (!analysis || !analysis.labels || analysis.labels.length < SITE_COUNT) {
+      return -1;
+    }
+    if (analysis.occupiedCount === 0) {
+      return -1;
+    }
+    const labels = analysis.labels;
+
+    if (analysis.spanning) {
+      const bottomIds = new Set();
+      for (let i = 0; i < LAYER_SIZE; i++) {
+        const id = labels[i];
+        if (id >= 0) bottomIds.add(id);
+      }
+
+      const spanningIds = new Set();
+      const topStart = (N - 1) * LAYER_SIZE;
+      for (let i = topStart; i < SITE_COUNT; i++) {
+        const id = labels[i];
+        if (id >= 0 && bottomIds.has(id)) {
+          spanningIds.add(id);
+        }
+      }
+
+      if (spanningIds.size === 1) {
+        return spanningIds.values().next().value;
+      }
+      if (spanningIds.size > 1) {
+        const counts = new Map();
+        for (const id of spanningIds) {
+          counts.set(id, 0);
+        }
+        for (let i = 0; i < SITE_COUNT; i++) {
+          const id = labels[i];
+          if (id >= 0 && counts.has(id)) {
+            counts.set(id, counts.get(id) + 1);
+          }
+        }
+        let bestId = -1;
+        let bestSize = -1;
+        for (const [id, size] of counts) {
+          if (size > bestSize || (size === bestSize && id < bestId)) {
+            bestSize = size;
+            bestId = id;
+          }
+        }
+        return bestId;
+      }
+    }
+
+    return typeof analysis.largestId === 'number' && analysis.largestId >= 0
+      ? analysis.largestId
+      : -1;
+  }
+
+  function setOtherClusterColor(id, outColor) {
+    const h = Math.imul(id, 2654435761) >>> 0;
+    const factor = 0.85 + 0.30 * ((h % 1000) / 1000);
+    const sr = Math.min(1, OTHER_BASE_R * factor);
+    const sg = Math.min(1, OTHER_BASE_G * factor);
+    const sb = Math.min(1, OTHER_BASE_B * factor);
+    outColor.setRGB(sr, sg, sb, THREE.SRGBColorSpace);
+  }
+
+  function init(container) {
+    if (initialized && renderer) {
+      return renderer.domElement;
+    }
+
+    containerEl = container || null;
+    if (!containerEl) {
+      throw new Error('TB.View.init: container element is required');
+    }
+
+    const { w, h, dpr } = readViewportSize();
+    viewportWidth = w;
+    viewportHeight = h;
+    currentPixelRatio = dpr;
+
+    scene = new THREE.Scene();
+    scene.background = createBackgroundTexture();
+
+    camera = new THREE.PerspectiveCamera(
+      FOV_DEG,
+      viewportWidth / viewportHeight,
+      NEAR_PLANE,
+      FAR_PLANE
+    );
+    azimuthDeg = INITIAL_AZIMUTH_DEG;
+    phiDeg = INITIAL_PHI_DEG;
+
+    renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.shadowMap.enabled = false;
+    renderer.setPixelRatio(currentPixelRatio);
+    renderer.setSize(viewportWidth, viewportHeight, false);
+
+    const canvas = renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.touchAction = 'none';
+    containerEl.appendChild(canvas);
+
+    createLights();
+    createStarfield();
+    createLatticeMeshes();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        handleResize();
+      });
+      resizeObserver.observe(containerEl);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', handleResize);
+    }
+
+    initialized = true;
+    resetCamera();
+    return canvas;
+  }
+
+  function render(analysis) {
+    if (!initialized || !renderer || !scene || !camera) return;
+
+    if (analysis && analysis.labels && occupiedMesh) {
+      const labels = analysis.labels;
+      const goldId = findGoldClusterId(analysis);
+
+      let writeIdx = 0;
+      const len = Math.min(labels.length, SITE_COUNT);
+      for (let i = 0; i < len; i++) {
+        const id = labels[i];
+        if (id < 0) continue;
+
+        dummyMatrix.makeTranslation(SITE_X[i], SITE_Y[i], SITE_Z[i]);
+        occupiedMesh.setMatrixAt(writeIdx, dummyMatrix);
+
+        if (id === goldId) {
+          occupiedMesh.setColorAt(writeIdx, GOLD_COLOR);
+        } else {
+          setOtherClusterColor(id, tmpColor);
+          occupiedMesh.setColorAt(writeIdx, tmpColor);
+        }
+        writeIdx++;
+      }
+
+      occupiedMesh.count = writeIdx;
+      occupiedMesh.instanceMatrix.needsUpdate = true;
+      if (occupiedMesh.instanceColor) {
+        occupiedMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  function fitCamera() {
+    distance = computeFitDistance();
+    updateCameraTransform();
+    renderCurrent();
+  }
+
+  function resetCamera() {
+    azimuthDeg = INITIAL_AZIMUTH_DEG;
+    phiDeg = INITIAL_PHI_DEG;
+    fitCamera();
+  }
+
+  function orbit(dAzimuth, dPhi) {
+    if (
+      typeof dAzimuth !== 'number' ||
+      typeof dPhi !== 'number' ||
+      !Number.isFinite(dAzimuth) ||
+      !Number.isFinite(dPhi)
+    ) {
+      return;
+    }
+    azimuthDeg += dAzimuth * RAD_TO_DEG;
+    phiDeg = clamp(phiDeg + dPhi * RAD_TO_DEG, PHI_MIN_DEG, PHI_MAX_DEG);
+    updateCameraTransform();
+    renderCurrent();
+  }
+
+  function zoom(factor) {
+    if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
+      return;
+    }
+    const minDist = R0 * ZOOM_MIN_FACTOR;
+    const maxDist = Math.max(R0 * ZOOM_MAX_FACTOR, computeFitDistance());
+    distance = clamp(distance / factor, minDist, maxDist);
+    updateCameraTransform();
+    renderCurrent();
+  }
+
+  function getCameraState() {
+    return {
+      azimuthDeg,
+      phiDeg,
+      distance,
+    };
+  }
+
+  const root = typeof window !== 'undefined' ? window : globalThis;
+  root.TB = root.TB || {};
+  root.TB.View = Object.freeze({
+    init,
+    render,
+    fitCamera,
+    resetCamera,
+    orbit,
+    zoom,
+    getCameraState,
+  });
+})();
+
+// tb-input.js
+(() => {
+  'use strict';
+
+  const ORBIT_RAD_PER_PX = 0.005;
+  const WHEEL_ZOOM_BASE = 1.0015;
+
+  let detachCurrent = null;
+
+  function attach(canvas, view) {
+    if (!canvas || !view) return;
+
+    if (typeof detachCurrent === 'function') {
+      detachCurrent();
+      detachCurrent = null;
+    }
+
+    /** @type {Map<number, { x: number, y: number }>} */
+    const activePointers = new Map();
+    let multiTouchActive = false;
+
+    canvas.style.touchAction = 'none';
+
+    function onPointerDown(e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (typeof canvas.setPointerCapture === 'function') {
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {
+          // Ignore capture failure on synthetic PointerEvents.
+        }
+      }
+
+      if (activePointers.size >= 2) {
+        multiTouchActive = true;
+        canvas.classList.remove('is-dragging');
+      } else if (!multiTouchActive) {
+        canvas.classList.add('is-dragging');
+      }
+    }
+
+    function onPointerMove(e) {
+      const prev = activePointers.get(e.pointerId);
+      if (!prev) return;
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      // Single-pointer drag orbits; multi-touch is safely ignored (no pinch zoom).
+      if (
+        activePointers.size === 1 &&
+        !multiTouchActive &&
+        (dx !== 0 || dy !== 0) &&
+        typeof view.orbit === 'function'
+      ) {
+        view.orbit(-dx * ORBIT_RAD_PER_PX, -dy * ORBIT_RAD_PER_PX);
+      }
+    }
+
+    function onPointerEnd(e) {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.delete(e.pointerId);
+
+      if (
+        typeof canvas.hasPointerCapture === 'function' &&
+        canvas.hasPointerCapture(e.pointerId)
+      ) {
+        try {
+          canvas.releasePointerCapture(e.pointerId);
+        } catch (_) {
+          // Ignore if capture was already released.
+        }
+      }
+
+      if (activePointers.size === 0) {
+        multiTouchActive = false;
+        canvas.classList.remove('is-dragging');
+      }
+    }
+
+    function onWheel(e) {
+      e.preventDefault();
+      if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;
+
+      const factor = Math.pow(WHEEL_ZOOM_BASE, -e.deltaY);
+      if (
+        Number.isFinite(factor) &&
+        factor > 0 &&
+        typeof view.zoom === 'function'
+      ) {
+        view.zoom(factor);
+      }
+    }
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerEnd);
+    canvas.addEventListener('pointercancel', onPointerEnd);
+    canvas.addEventListener('lostpointercapture', onPointerEnd);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    detachCurrent = () => {
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerEnd);
+      canvas.removeEventListener('pointercancel', onPointerEnd);
+      canvas.removeEventListener('lostpointercapture', onPointerEnd);
+      canvas.removeEventListener('wheel', onWheel);
+      activePointers.clear();
+      multiTouchActive = false;
+      canvas.classList.remove('is-dragging');
+    };
+  }
+
+  const root = typeof window !== 'undefined' ? window : globalThis;
+  root.TB = root.TB || {};
+  root.TB.Input = Object.freeze({
+    attach,
+  });
+})();
+
+// TB.UI — UI state controller, pouring rAF loop, and HUD synchronization (§5, §10.4, §10.5)
+(() => {
+  'use strict';
+
+  const INITIAL_SEED = 14;
+  const INITIAL_P = 0.35;
+  const P_MIN = 0.15;
+  const P_MAX = 0.50;
+  const POUR_RATE = 0.025;
+  const MAX_POUR_DT = 0.05;
+  const DEFAULT_TOTAL_SITES = 4096;
+
+  const PRESETS = Object.freeze([
+    Object.freeze({ id: 'btn-p-low', p: 0.22 }),
+    Object.freeze({ id: 'btn-p-mid', p: 0.3116 }),
+    Object.freeze({ id: 'btn-p-high', p: 0.42 }),
+  ]);
+
+  const state = {
+    seed: INITIAL_SEED,
+    p: INITIAL_P,
+    pouring: false,
+  };
+
+  let initialized = false;
+  let pourRafId = null;
+  let lastPourTime = null;
+  let dom = null;
+
+  function cacheDom() {
+    if (dom) return dom;
+    dom = {
+      cvContainer: document.getElementById('cv-container'),
+      hudP: document.getElementById('hud-p'),
+      hudOcc: document.getElementById('hud-occ'),
+      hudLargest: document.getElementById('hud-largest'),
+      hudClusters: document.getElementById('hud-clusters'),
+      hudSpan: document.getElementById('hud-span'),
+      rngP: document.getElementById('rng-p'),
+      pVal: document.getElementById('p-val'),
+      btnPour: document.getElementById('btn-pour'),
+      btnReset: document.getElementById('btn-reset'),
+      btnSeed: document.getElementById('btn-seed'),
+      seedVal: document.getElementById('seed-val'),
+      presets: PRESETS.map(({ id, p }) => ({
+        id,
+        p,
+        el: document.getElementById(id),
+      })),
+    };
+    return dom;
+  }
+
+  function setText(el, text) {
+    if (el && el.textContent !== text) {
+      el.textContent = text;
+    }
+  }
+
+  function stopPouring() {
+    if (pourRafId !== null) {
+      window.cancelAnimationFrame(pourRafId);
+      pourRafId = null;
+    }
+    lastPourTime = null;
+    state.pouring = false;
+  }
+
+  function syncControls() {
+    const els = cacheDom();
+    const pText = state.p.toFixed(4);
+
+    setText(els.pVal, pText);
+    setText(els.seedVal, String(state.seed));
+
+    if (els.rngP) {
+      const currentVal = Number(els.rngP.value);
+      if (!Number.isFinite(currentVal) || Math.abs(currentVal - state.p) > 1e-9) {
+        els.rngP.value = pText;
+      }
+    }
+
+    if (els.btnPour) {
+      setText(els.btnPour, state.pouring ? '止める' : '注ぐ');
+      els.btnPour.classList.toggle('is-pouring', state.pouring);
+      const pressed = state.pouring ? 'true' : 'false';
+      if (els.btnPour.getAttribute('aria-pressed') !== pressed) {
+        els.btnPour.setAttribute('aria-pressed', pressed);
+      }
+    }
+
+    for (let i = 0; i < els.presets.length; i += 1) {
+      const { p, el } = els.presets[i];
+      if (!el) continue;
+      const isActive = Math.abs(state.p - p) < 1e-9;
+      el.classList.toggle('is-active', isActive);
+      const pressed = isActive ? 'true' : 'false';
+      if (el.getAttribute('aria-pressed') !== pressed) {
+        el.setAttribute('aria-pressed', pressed);
+      }
+    }
+  }
+
+  function syncHud(analysis) {
+    const els = cacheDom();
+    const TB = globalThis.TB;
+    const totalSites =
+      TB && TB.Perc && Number.isFinite(TB.Perc.N)
+        ? TB.Perc.N * TB.Perc.N * TB.Perc.N
+        : DEFAULT_TOTAL_SITES;
+
+    setText(els.hudP, state.p.toFixed(4));
+    setText(els.hudOcc, `${analysis.occupiedCount} / ${totalSites}`);
+    setText(els.hudLargest, String(analysis.largestSize));
+    setText(els.hudClusters, String(analysis.clusterCount));
+
+    if (els.hudSpan) {
+      setText(els.hudSpan, analysis.spanning ? '貫通' : '未貫通');
+      els.hudSpan.classList.toggle('is-spanning', Boolean(analysis.spanning));
+    }
+  }
+
+  function renderAndSync() {
+    const TB = globalThis.TB;
+    if (!TB || !TB.Perc || typeof TB.Perc.analyze !== 'function') return;
+
+    const analysis = TB.Perc.analyze(state.seed, state.p);
+    if (TB.View && typeof TB.View.render === 'function') {
+      TB.View.render(analysis);
+    }
+    syncHud(analysis);
+    syncControls();
+  }
+
+  function pourTick(now) {
+    pourRafId = null;
+    if (!state.pouring) return;
+
+    const dt =
+      lastPourTime === null
+        ? 0
+        : Math.min(MAX_POUR_DT, Math.max(0, (now - lastPourTime) / 1000));
+    lastPourTime = now;
+
+    if (dt > 0) {
+      const nextP = state.p + POUR_RATE * dt;
+      if (nextP >= P_MAX) {
+        state.p = P_MAX;
+        stopPouring();
+        renderAndSync();
+        return;
+      }
+      state.p = nextP;
+      renderAndSync();
+    }
+
+    if (state.pouring) {
+      pourRafId = window.requestAnimationFrame(pourTick);
+    }
+  }
+
+  function startPouring() {
+    if (state.pouring || state.p >= P_MAX) return;
+    state.pouring = true;
+    lastPourTime = null;
+    syncControls();
+    pourRafId = window.requestAnimationFrame(pourTick);
+  }
+
+  function onSliderInput() {
+    const els = cacheDom();
+    if (!els.rngP) return;
+    stopPouring();
+    const raw = Number(els.rngP.value);
+    if (!Number.isFinite(raw)) {
+      syncControls();
+      return;
+    }
+    const clamped = Math.min(P_MAX, Math.max(P_MIN, raw));
+    state.p = Math.round(clamped * 10000) / 10000;
+    renderAndSync();
+  }
+
+  function bindEvents() {
+    const els = cacheDom();
+
+    if (els.rngP) {
+      els.rngP.addEventListener('pointerdown', () => {
+        if (state.pouring) {
+          stopPouring();
+          syncControls();
+        }
+      });
+      els.rngP.addEventListener('input', onSliderInput);
+      els.rngP.addEventListener('change', onSliderInput);
+    }
+
+    for (let i = 0; i < els.presets.length; i += 1) {
+      const { p, el } = els.presets[i];
+      if (!el) continue;
+      el.addEventListener('click', () => {
+        stopPouring();
+        state.p = p;
+        renderAndSync();
+      });
+    }
+
+    if (els.btnPour) {
+      els.btnPour.addEventListener('click', () => {
+        if (state.pouring) {
+          stopPouring();
+          syncControls();
+        } else {
+          startPouring();
+        }
+      });
+    }
+
+    if (els.btnReset) {
+      els.btnReset.addEventListener('click', () => {
+        stopPouring();
+        state.seed = INITIAL_SEED;
+        state.p = INITIAL_P;
+        const TB = globalThis.TB;
+        if (TB && TB.View && typeof TB.View.resetCamera === 'function') {
+          TB.View.resetCamera();
+        }
+        renderAndSync();
+      });
+    }
+
+    if (els.btnSeed) {
+      els.btnSeed.addEventListener('click', () => {
+        stopPouring();
+        state.seed += 1;
+        renderAndSync();
+      });
+    }
+  }
+
+  function init() {
+    const els = cacheDom();
+    if (initialized) {
+      renderAndSync();
+      return;
+    }
+
+    const TB = globalThis.TB;
+    if (!TB || !TB.Perc || typeof TB.Perc.analyze !== 'function') {
+      throw new Error('TB.UI.init: TB.Perc.analyze is required');
+    }
+    if (!TB.View || typeof TB.View.init !== 'function') {
+      throw new Error('TB.UI.init: TB.View.init is required');
+    }
+    if (!els.cvContainer) {
+      throw new Error('TB.UI.init: #cv-container not found');
+    }
+
+    const canvas = TB.View.init(els.cvContainer);
+    if (TB.Input && typeof TB.Input.attach === 'function') {
+      TB.Input.attach(canvas, TB.View);
+    }
+
+    initialized = true;
+    bindEvents();
+    renderAndSync();
+  }
+
+  function getState() {
+    return {
+      seed: state.seed,
+      p: state.p,
+      pouring: state.pouring,
+    };
+  }
+
+  globalThis.TB = globalThis.TB || {};
+  globalThis.TB.UI = Object.freeze({
+    init,
+    getState,
+  });
+})();
+
+(() => {
+  const boot = () => {
+    window.TB.UI.init();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();
+  </script>
+</body>
+</html>
