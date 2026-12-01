@@ -1,0 +1,2286 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>イワシ玉のフラッシュ・エクスパンション</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Mono:wght@500;600;700&family=Zen+Kaku+Gothic+New:wght@500;700;900&display=swap">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js"
+    }
+  }
+  </script>
+  <style>
+  :root {
+    --ocean-abyss: #07263D;
+    --glass-bg: rgba(5, 22, 38, 0.70);
+    --glass-border: rgba(176, 228, 250, 0.24);
+    --glass-highlight: rgba(230, 248, 255, 0.10);
+    --divider: rgba(176, 228, 250, 0.20);
+    --text-primary: #F5FCFF;
+    --text-secondary: rgba(214, 236, 248, 0.88);
+    --text-muted: rgba(182, 214, 232, 0.78);
+    --aqua-accent: #6CE2FF;
+    --aqua-soft: rgba(108, 226, 255, 0.20);
+    --aqua-border: rgba(124, 230, 255, 0.76);
+    --flash-gold: #FFE06E;
+    --flash-soft: rgba(255, 224, 110, 0.18);
+    --flash-border: rgba(255, 224, 110, 0.68);
+    --recover-cyan: #7AF2DA;
+    --stable-silver: #C8E9FC;
+    --btn-bg: rgba(8, 30, 48, 0.78);
+    --btn-bg-hover: rgba(16, 48, 74, 0.90);
+    --btn-border: rgba(176, 228, 250, 0.28);
+    --btn-border-hover: rgba(140, 228, 255, 0.62);
+    --font-sans: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "Noto Sans Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "Menlo", monospace;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: var(--ocean-abyss);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Full-bleed WebGL canvas */
+  #gl-canvas {
+    position: fixed;
+    inset: 0;
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    background: linear-gradient(180deg, #1E6A96 0%, #0E456B 52%, #07263D 100%);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+  }
+
+  #gl-canvas:active,
+  #gl-canvas.dragging,
+  #gl-canvas.is-dragging {
+    cursor: grabbing;
+  }
+
+  #gl-canvas.is-cam-in,
+  #gl-canvas.is-cam-in:active {
+    cursor: default;
+  }
+
+  /* Overlay shell: strictly pointer-events: none except interactive buttons */
+  .ui-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(10px, env(safe-area-inset-left));
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Top chrome: thumbnail-grade title + compact HUD + conditional strike badge */
+  .top-chrome {
+    pointer-events: none;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .app-title {
+    margin: 0;
+    max-width: 100%;
+    font-family: var(--font-sans);
+    font-weight: 900;
+    font-size: clamp(32px, 9.2vw, 94px);
+    line-height: 1.03;
+    letter-spacing: -0.055em;
+    color: #F7FCFF;
+    text-align: center;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+    -webkit-text-stroke: 2px rgba(4, 24, 42, 0.78);
+    paint-order: stroke fill;
+    text-shadow:
+      0 3px 14px rgba(2, 18, 34, 0.92),
+      0 8px 32px rgba(2, 18, 34, 0.74),
+      0 0 26px rgba(128, 224, 255, 0.30);
+  }
+
+  .hud-strip {
+    pointer-events: none;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 12px;
+    max-width: 100%;
+    padding: 5px 16px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      0 8px 24px rgba(2, 14, 26, 0.46),
+      inset 0 1px 0 var(--glass-highlight);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hud-item {
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+  }
+
+  .hud-mono {
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  #hud-count {
+    color: var(--stable-silver);
+  }
+
+  #hud-spread {
+    min-width: 11.2ch;
+    justify-content: center;
+    color: var(--text-primary);
+  }
+
+  .hud-state {
+    min-width: 6.2em;
+    justify-content: center;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--stable-silver);
+  }
+
+  .hud-state.state-stable {
+    color: var(--stable-silver);
+    text-shadow: 0 0 10px rgba(176, 228, 250, 0.22);
+  }
+
+  .hud-state.state-burst {
+    color: var(--flash-gold);
+    text-shadow: 0 0 14px rgba(255, 224, 110, 0.42);
+  }
+
+  .hud-state.state-recover {
+    color: var(--recover-cyan);
+    text-shadow: 0 0 12px rgba(122, 242, 218, 0.34);
+  }
+
+  .hud-sep {
+    pointer-events: none;
+    width: 1px;
+    height: 14px;
+    background: var(--divider);
+    flex: 0 0 auto;
+  }
+
+  /* Strike badge: completely hidden when empty */
+  .strike-info {
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 13px;
+    border-radius: 999px;
+    background: rgba(6, 26, 44, 0.78);
+    border: 1px solid rgba(176, 228, 250, 0.34);
+    box-shadow: 0 6px 18px rgba(2, 14, 26, 0.44);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .strike-info.is-fresh {
+    background: rgba(34, 32, 14, 0.84);
+    border-color: var(--flash-border);
+    color: var(--flash-gold);
+    box-shadow:
+      0 6px 20px rgba(2, 14, 26, 0.50),
+      0 0 18px rgba(255, 224, 110, 0.24);
+  }
+
+  .strike-info:empty {
+    display: none;
+  }
+
+  /* Bottom dock: compact controls + model reference line */
+  .bottom-dock {
+    pointer-events: none;
+    width: min(820px, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 13px 7px;
+    border-radius: 14px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      0 12px 32px rgba(2, 14, 26, 0.48),
+      inset 0 1px 0 var(--glass-highlight);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  .controls-row {
+    pointer-events: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px 10px;
+  }
+
+  .btn-group {
+    pointer-events: none;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+
+  .group-divider {
+    pointer-events: none;
+    width: 1px;
+    height: 18px;
+    background: var(--divider);
+    flex: 0 0 auto;
+  }
+
+  /* ONLY interactive buttons accept pointer events */
+  .ctrl-btn {
+    pointer-events: auto;
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 31px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--btn-border);
+    background: var(--btn-bg);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    box-shadow: inset 0 1px 0 rgba(230, 248, 255, 0.09);
+    transition:
+      background-color 0.14s ease,
+      border-color 0.14s ease,
+      color 0.14s ease,
+      box-shadow 0.14s ease,
+      opacity 0.14s ease,
+      transform 0.08s ease;
+  }
+
+  .ctrl-btn:hover:not(:disabled) {
+    background: var(--btn-bg-hover);
+    border-color: var(--btn-border-hover);
+  }
+
+  .ctrl-btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .ctrl-btn:focus-visible {
+    outline: 2px solid var(--aqua-accent);
+    outline-offset: 2px;
+  }
+
+  .ctrl-btn:disabled,
+  .ctrl-btn.is-disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+    color: var(--text-muted);
+    background: rgba(6, 22, 36, 0.56);
+    border-color: rgba(176, 228, 250, 0.16);
+    box-shadow: none;
+  }
+
+  .ctrl-btn--preset {
+    border-color: rgba(108, 226, 255, 0.30);
+  }
+
+  .ctrl-btn--preset:hover:not(:disabled) {
+    background: rgba(108, 226, 255, 0.16);
+    border-color: rgba(124, 230, 255, 0.64);
+  }
+
+  .ctrl-btn--preset.active,
+  .ctrl-btn--preset.is-active {
+    background: var(--aqua-soft);
+    border-color: var(--aqua-border);
+    color: #F4FDFF;
+    box-shadow:
+      0 0 14px rgba(108, 226, 255, 0.30),
+      inset 0 1px 0 rgba(236, 252, 255, 0.24);
+  }
+
+  .ctrl-btn--action {
+    min-width: 68px;
+  }
+
+  .ctrl-btn--action.is-paused {
+    background: var(--flash-soft);
+    border-color: var(--flash-border);
+    color: #FFF7D6;
+  }
+
+  .ctrl-btn--mono {
+    min-width: 50px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    color: #E6F8FF;
+  }
+
+  .ctrl-btn--util {
+    background: rgba(6, 24, 40, 0.76);
+    color: var(--text-secondary);
+  }
+
+  /* Static model reference footer */
+  .ref-line {
+    pointer-events: none;
+    margin: 0;
+    padding-top: 5px;
+    border-top: 1px solid var(--divider);
+    text-align: center;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--text-muted);
+    letter-spacing: 0.01em;
+  }
+
+  /* Compact desktop heights (e.g. 1280x800) */
+  @media (max-height: 820px) and (min-width: 700px) {
+    .ui-overlay {
+      padding-top: max(8px, env(safe-area-inset-top));
+      padding-bottom: max(8px, env(safe-area-inset-bottom));
+    }
+
+    .top-chrome {
+      gap: 4px;
+    }
+
+    .bottom-dock {
+      padding: 6px 12px 6px;
+      gap: 5px;
+    }
+
+    .ctrl-btn {
+      min-height: 29px;
+      padding: 4px 10px;
+    }
+  }
+
+  /* Narrow / mobile viewports */
+  @media (max-width: 680px) {
+    .ui-overlay {
+      padding:
+        max(8px, env(safe-area-inset-top))
+        max(8px, env(safe-area-inset-right))
+        max(8px, env(safe-area-inset-bottom))
+        max(8px, env(safe-area-inset-left));
+    }
+
+    .app-title {
+      -webkit-text-stroke: 1.2px rgba(4, 24, 42, 0.78);
+    }
+
+    .hud-strip {
+      gap: 4px 9px;
+      padding: 4px 11px;
+      border-radius: 14px;
+    }
+
+    .hud-sep {
+      display: none;
+    }
+
+    .hud-mono {
+      font-size: 12px;
+    }
+
+    .hud-state {
+      font-size: 11.5px;
+    }
+
+    .strike-info {
+      font-size: 11.5px;
+      padding: 2px 10px;
+    }
+
+    .bottom-dock {
+      padding: 6px 8px 6px;
+      gap: 5px;
+      border-radius: 12px;
+    }
+
+    .group-divider {
+      display: none;
+    }
+
+    .controls-row {
+      gap: 5px;
+    }
+
+    .btn-group {
+      gap: 4px;
+    }
+
+    .ctrl-btn {
+      min-height: 28px;
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 7px;
+    }
+
+    .ctrl-btn--action {
+      min-width: 58px;
+    }
+
+    .ctrl-btn--mono {
+      min-width: 44px;
+    }
+
+    .ref-line {
+      font-size: 9.5px;
+    }
+  }
+  </style>
+</head>
+<body>
+  <canvas id="gl-canvas" aria-label="イワシ玉のフラッシュ・エクスパンション 3D ビュー"></canvas>
+
+  <div class="ui-overlay">
+    <header class="top-chrome">
+      <h1 id="app-title" class="app-title">イワシ玉の<wbr>フラッシュ・<wbr>エクスパンション</h1>
+      <div class="hud-strip" aria-live="off">
+        <span id="hud-count" class="hud-item hud-mono">1500 匹</span>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <span id="hud-spread" class="hud-item hud-mono">広がり 100.0%</span>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <span id="hud-state" class="hud-item hud-state state-stable">玉は安定</span>
+      </div>
+      <div id="strike-info" class="strike-info" aria-live="polite"></div>
+    </header>
+
+    <footer class="bottom-dock">
+      <div class="controls-row">
+        <div class="btn-group" role="group" aria-label="プリセット">
+          <button type="button" id="btn-p1" class="ctrl-btn ctrl-btn--preset" aria-pressed="false">P1 玉の回転</button>
+          <button type="button" id="btn-p2" class="ctrl-btn ctrl-btn--preset" aria-pressed="false">P2 玉の中</button>
+          <button type="button" id="btn-p3" class="ctrl-btn ctrl-btn--preset" aria-pressed="false">P3 捕食者の突進</button>
+        </div>
+        <span class="group-divider" aria-hidden="true"></span>
+        <div class="btn-group" role="group" aria-label="操作">
+          <button type="button" id="btn-play" class="ctrl-btn ctrl-btn--action" aria-pressed="true">一時停止</button>
+          <button type="button" id="btn-speed" class="ctrl-btn ctrl-btn--mono" aria-label="再生速度">×1</button>
+          <button type="button" id="btn-reset" class="ctrl-btn ctrl-btn--util">リセット</button>
+          <button type="button" id="btn-cam" class="ctrl-btn ctrl-btn--util">カメラリセット</button>
+        </div>
+      </div>
+      <p id="ref-line" class="ref-line">モデル: 殻状の魚群 N=1500 ／ 突進点から放射状に弾け、外縁から戻る</p>
+    </footer>
+  </div>
+
+  <script type="module">
+import * as THREE from 'three';
+
+const TB = {};
+
+// =============================================================================
+// TB.Ball — Pure Deterministic Physics Core (§2)
+// =============================================================================
+TB.Ball = (() => {
+  const N = 1500;
+  const MEAN0 = 3.878;
+  const R_IN = 2.0;
+  const R_OUT = 5.4;
+  const R_SPAN = R_OUT - R_IN;
+  const TWO_PI = Math.PI * 2;
+  const BREATH_OMEGA = TWO_PI * 0.9;
+  const EMPTY_STRIKES = [];
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function next() {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function createSchool(seed = 7) {
+    const rng = mulberry32(seed);
+    const fish = new Array(N);
+
+    for (let i = 0; i < N; i++) {
+      // Strict consumption order (§2.2): u, z, a, axis(3), phase, psi
+      const u = rng();
+      const r = R_IN + R_SPAN * Math.pow(u, 0.8);
+
+      const z = 2 * rng() - 1;
+      const a = TWO_PI * rng();
+      const s = Math.sqrt(Math.max(0, 1 - z * z));
+      const h = [s * Math.cos(a) * r, z * r, s * Math.sin(a) * r];
+
+      const nx0 = 0.35 * (2 * rng() - 1);
+      const ny0 = 1 + 0.35 * (2 * rng() - 1);
+      const nz0 = 0.35 * (2 * rng() - 1);
+      const nLen = Math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0);
+      const n = [nx0 / nLen, ny0 / nLen, nz0 / nLen];
+
+      const omega = 2.6 / r;
+      const phase = TWO_PI * rng();
+      const psi = TWO_PI * rng();
+
+      fish[i] = { h, n, omega, phase, psi, r };
+    }
+
+    return { fish };
+  }
+
+  function positionAt(school, i, t, strikes) {
+    const f = school.fish[i];
+    const h = f.h;
+    const n = f.n;
+    const hx = h[0], hy = h[1], hz = h[2];
+    const nx = n[0], ny = n[1], nz = n[2];
+
+    const theta = f.omega * t + f.phase;
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    const dot = nx * hx + ny * hy + nz * hz;
+    const k = dot * (1 - c);
+
+    // Rodrigues rotation: h*cos + (n x h)*sin + n*(n.h)*(1-cos)
+    const rx = hx * c + (ny * hz - nz * hy) * s + nx * k;
+    const ry = hy * c + (nz * hx - nx * hz) * s + ny * k;
+    const rz = hz * c + (nx * hy - ny * hx) * s + nz * k;
+
+    const breath = 1 + 0.03 * Math.sin(BREATH_OMEGA * t + f.psi);
+    let px = rx * breath;
+    let py = ry * breath;
+    let pz = rz * breath;
+
+    if (strikes && strikes.length > 0) {
+      for (let j = 0, len = strikes.length; j < len; j++) {
+        const st = strikes[j];
+        const dt = t - st.t0;
+        if (dt < 0) continue;
+
+        const rise = dt < 0.12 ? dt / 0.12 : 1;
+        const x = (dt - st.rec[i]) / 1.1;
+        let dec;
+        if (x <= 0) {
+          dec = 1;
+        } else if (x >= 1) {
+          dec = 0;
+        } else {
+          dec = 1 - x * x * (3 - 2 * x);
+        }
+
+        const env = rise * dec * st.w[i];
+        if (env !== 0) {
+          const amp = 2.6 * env;
+          const dir = st.dirs[i];
+          px += dir[0] * amp;
+          py += dir[1] * amp;
+          pz += dir[2] * amp;
+        }
+      }
+    }
+
+    return [px, py, pz];
+  }
+
+  function makeStrike(school, t0, P) {
+    const fish = school.fish;
+    const len = fish.length;
+    const Pcopy = [P[0], P[1], P[2]];
+    const px = Pcopy[0];
+    const py = Pcopy[1];
+    const pz = Pcopy[2];
+
+    const dirs = new Array(len);
+    const w = new Array(len);
+    const rec = new Array(len);
+
+    for (let i = 0; i < len; i++) {
+      const pos = positionAt(school, i, t0, EMPTY_STRIKES);
+      const dx = pos[0] - px;
+      const dy = pos[1] - py;
+      const dz = pos[2] - pz;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+      if (d === 0) {
+        dirs[i] = [1, 0, 0];
+      } else {
+        dirs[i] = [dx / d, dy / d, dz / d];
+      }
+
+      const q = d / 3.2;
+      w[i] = Math.exp(-(q * q));
+      rec[i] = 0.55 + (1 - (fish[i].r - R_IN) / R_SPAN) * 0.9;
+    }
+
+    return { t0, P: Pcopy, dirs, w, rec };
+  }
+
+  function statsAt(school, t, strikes) {
+    const len = school.fish.length;
+    let sumR = 0;
+    let maxR = 0;
+
+    for (let i = 0; i < len; i++) {
+      const p = positionAt(school, i, t, strikes);
+      const r = Math.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+      sumR += r;
+      if (r > maxR) maxR = r;
+    }
+
+    return { meanR: sumR / len, maxR };
+  }
+
+  function vacuoleAt(school, P, t, strikes) {
+    const len = school.fish.length;
+    const px = P[0];
+    const py = P[1];
+    const pz = P[2];
+    let minD2 = Infinity;
+
+    for (let i = 0; i < len; i++) {
+      const p = positionAt(school, i, t, strikes);
+      const dx = p[0] - px;
+      const dy = p[1] - py;
+      const dz = p[2] - pz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (Number.isNaN(d2)) return NaN;
+      if (d2 < minD2) minD2 = d2;
+    }
+
+    return Math.sqrt(minD2);
+  }
+
+  return {
+    MEAN0,
+    N,
+    createSchool,
+    positionAt,
+    makeStrike,
+    statsAt,
+    vacuoleAt,
+  };
+})();
+
+// =============================================================================
+// TB.View — Three.js 0.169.0 Renderer & Camera (§3, §4.1, §4.2, §7 CP7)
+// =============================================================================
+/**
+ * TB.View — Three.js 0.169.0 renderer for "Sardine Ball Flash Expansion"
+ *
+ * Public factory:
+ *   createView(THREE, Ball) -> {
+ *     init, render, setPredator,
+ *     applyOrbit, applyZoom, resetCamera,
+ *     getCamera, setPresetCam, projectedDiameterPx
+ *   }
+ *
+ * Constraints (§3, §4.1, §4.2, §7 CP7, §8, §10):
+ * - No shadows, no post-processing.
+ * - Camera conversion rates belong strictly to TB.Input; applyOrbit / applyZoom
+ *   perform pure addition / multiplication + clamping only.
+ * - Fish: InstancedMesh (N = 1500), OctahedronGeometry(0.13, 0) scaled z * 2.6,
+ *   MeshStandardMaterial (metalness 0.85, roughness 0.4, #C7D8E8 ±10% brightness
+ *   via instanceColor with material.color = #ffffff), procedural PMREM underwater
+ *   environment map so metallic silver scales gleam brightly.
+ */
+function createView(THREE, Ball) {
+  const FOV = 40;
+  const NEAR = 0.1;
+  const FAR = 200;
+
+  const INIT_DIST = 17;
+  const INIT_AZ = -0.5;
+  const INIT_EL = 0.32;
+
+  const MIN_EL = -1.4;
+  const MAX_EL = 1.4;
+  const MIN_DIST = 8;
+  const MAX_DIST = 30;
+
+  const FOG_COLOR = 0x134f80;
+  const FOG_DENSITY = 0.028;
+
+  const VELOCITY_DT = 0.03;
+  const VELOCITY_EPS_SQ = 1e-12; // |v| < 1e-6
+
+  const BASE_FISH_R = 0xc7 / 255;
+  const BASE_FISH_G = 0xd8 / 255;
+  const BASE_FISH_B = 0xe8 / 255;
+
+  const EMPTY_STRIKES = Object.freeze([]);
+
+  let dist = INIT_DIST;
+  let az = INIT_AZ;
+  let el = INIT_EL;
+  let camMode = 'out'; // 'out' | 'in'
+  let lastSimT = 0;
+
+  let canvasEl = null;
+  let renderer = null;
+  let scene = null;
+  let camera = null;
+  let fishMesh = null;
+  let fishCount = 1500;
+  let predatorGroup = null;
+  let envRenderTarget = null;
+  let bgTexture = null;
+  let resizeHandler = null;
+
+  let lastW = 0;
+  let lastH = 0;
+  let lastDpr = 0;
+  let hasRendered = false;
+  let pendingPredator = null;
+
+  // Reusable scratch objects (zero per-frame allocations in View)
+  const predRight = new THREE.Vector3();
+  const predUp = new THREE.Vector3();
+  const predFwd = new THREE.Vector3();
+  const predRotMat = new THREE.Matrix4();
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function next() {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function createOceanBackgroundTexture() {
+    if (typeof document === 'undefined') {
+      return new THREE.Color(FOG_COLOR);
+    }
+    const width = 512;
+    const height = 512;
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    const ctx = c.getContext('2d');
+
+    // Vertical pelagic water column gradient: sunlit aqua above -> deep sapphire behind ball -> abyssal navy below
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0.0, '#3699cf');
+    grad.addColorStop(0.18, '#2379b3');
+    grad.addColorStop(0.40, '#155588');
+    grad.addColorStop(0.62, '#0e406b');
+    grad.addColorStop(0.84, '#092d51');
+    grad.addColorStop(1.0, '#061e3a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle sunlit surface bloom near upper-right
+    const sunGlow = ctx.createRadialGradient(
+      width * 0.58,
+      -height * 0.04,
+      height * 0.02,
+      width * 0.58,
+      height * 0.08,
+      height * 0.56
+    );
+    sunGlow.addColorStop(0.0, 'rgba(182, 240, 255, 0.30)');
+    sunGlow.addColorStop(0.35, 'rgba(116, 206, 242, 0.13)');
+    sunGlow.addColorStop(0.75, 'rgba(64, 152, 204, 0.03)');
+    sunGlow.addColorStop(1.0, 'rgba(32, 108, 160, 0.0)');
+    ctx.fillStyle = sunGlow;
+    ctx.fillRect(0, 0, width, height);
+
+    // Gentle descending underwater light shafts (kept subtle to preserve title & ball clarity)
+    ctx.save();
+    const rays = [
+      { xTop: 0.24, xBot: 0.14, wTop: 0.07, wBot: 0.14, alpha: 0.045 },
+      { xTop: 0.44, xBot: 0.37, wTop: 0.09, wBot: 0.18, alpha: 0.065 },
+      { xTop: 0.58, xBot: 0.54, wTop: 0.10, wBot: 0.20, alpha: 0.075 },
+      { xTop: 0.72, xBot: 0.71, wTop: 0.08, wBot: 0.16, alpha: 0.055 },
+      { xTop: 0.86, xBot: 0.89, wTop: 0.06, wBot: 0.13, alpha: 0.040 },
+    ];
+    for (let i = 0; i < rays.length; i++) {
+      const r = rays[i];
+      const rayGrad = ctx.createLinearGradient(0, 0, 0, height * 0.68);
+      rayGrad.addColorStop(0.0, `rgba(188, 242, 255, ${r.alpha})`);
+      rayGrad.addColorStop(0.45, `rgba(130, 214, 244, ${(r.alpha * 0.45).toFixed(4)})`);
+      rayGrad.addColorStop(1.0, 'rgba(60, 154, 206, 0.0)');
+      ctx.fillStyle = rayGrad;
+      ctx.beginPath();
+      ctx.moveTo((r.xTop - r.wTop * 0.5) * width, 0);
+      ctx.lineTo((r.xTop + r.wTop * 0.5) * width, 0);
+      ctx.lineTo((r.xBot + r.wBot * 0.5) * width, height * 0.68);
+      ctx.lineTo((r.xBot - r.wBot * 0.5) * width, height * 0.68);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function createOceanEnvironment(targetRenderer) {
+    if (typeof document === 'undefined' || !THREE.PMREMGenerator) {
+      return null;
+    }
+    try {
+      const w = 512;
+      const h = 256;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+
+      // Equirectangular underwater light field: sunlit Snell's window overhead -> luminous ocean horizon -> non-black deep blue nadir
+      const vGrad = ctx.createLinearGradient(0, 0, 0, h);
+      vGrad.addColorStop(0.0, '#f4fdff');
+      vGrad.addColorStop(0.10, '#bceeff');
+      vGrad.addColorStop(0.22, '#68cbed');
+      vGrad.addColorStop(0.38, '#3295c9');
+      vGrad.addColorStop(0.52, '#206ea1');
+      vGrad.addColorStop(0.68, '#144d7b');
+      vGrad.addColorStop(0.85, '#0e385f');
+      vGrad.addColorStop(1.0, '#0a2848');
+      ctx.fillStyle = vGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Bright overhead sun-cone core for crisp metallic specular flashes
+      const sunCore = ctx.createRadialGradient(
+        w * 0.34,
+        h * 0.11,
+        2,
+        w * 0.34,
+        h * 0.11,
+        h * 0.34
+      );
+      sunCore.addColorStop(0.0, 'rgba(255, 255, 255, 0.96)');
+      sunCore.addColorStop(0.30, 'rgba(218, 248, 255, 0.65)');
+      sunCore.addColorStop(0.68, 'rgba(130, 224, 250, 0.20)');
+      sunCore.addColorStop(1.0, 'rgba(72, 178, 224, 0.0)');
+      ctx.fillStyle = sunCore;
+      ctx.fillRect(0, 0, w, h);
+
+      // Secondary opposing surface scatter lobe so silver facets shimmer from every orbit angle
+      const fillCore = ctx.createRadialGradient(
+        w * 0.82,
+        h * 0.18,
+        2,
+        w * 0.82,
+        h * 0.18,
+        h * 0.30
+      );
+      fillCore.addColorStop(0.0, 'rgba(226, 248, 255, 0.55)');
+      fillCore.addColorStop(0.45, 'rgba(136, 220, 248, 0.22)');
+      fillCore.addColorStop(1.0, 'rgba(60, 158, 206, 0.0)');
+      ctx.fillStyle = fillCore;
+      ctx.fillRect(0, 0, w, h);
+
+      // Deterministic caustic wave-shimmer patches across upper hemisphere
+      const rnd = mulberry32(9021);
+      for (let i = 0; i < 28; i++) {
+        const cx = rnd() * w;
+        const cy = (0.14 + rnd() * 0.38) * h;
+        const rx = 18 + rnd() * 54;
+        const ry = 4 + rnd() * 11;
+        const alpha = 0.09 + rnd() * 0.14;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1, ry / rx);
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+        g.addColorStop(0.0, `rgba(224, 249, 255, ${alpha.toFixed(3)})`);
+        g.addColorStop(0.6, `rgba(146, 224, 248, ${(alpha * 0.4).toFixed(3)})`);
+        g.addColorStop(1.0, 'rgba(90, 186, 226, 0.0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Soft silver-aqua equatorial band so vertically oriented fish flanks stay luminous
+      const eqBand = ctx.createLinearGradient(0, h * 0.38, 0, h * 0.62);
+      eqBand.addColorStop(0.0, 'rgba(156, 228, 248, 0.0)');
+      eqBand.addColorStop(0.5, 'rgba(156, 228, 248, 0.16)');
+      eqBand.addColorStop(1.0, 'rgba(156, 228, 248, 0.0)');
+      ctx.fillStyle = eqBand;
+      ctx.fillRect(0, h * 0.38, w, h * 0.24);
+
+      const envTex = new THREE.CanvasTexture(c);
+      envTex.mapping = THREE.EquirectangularReflectionMapping;
+      envTex.colorSpace = THREE.SRGBColorSpace;
+      envTex.needsUpdate = true;
+
+      const pmrem = new THREE.PMREMGenerator(targetRenderer);
+      pmrem.compileEquirectangularShader();
+      const rt = pmrem.fromEquirectangular(envTex);
+
+      envTex.dispose();
+      pmrem.dispose();
+      return rt;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function buildFishInstancedMesh(count) {
+    // Elongated diamond: OctahedronGeometry(0.13, 0) scaled 2.6x along +z/-z
+    const geo = new THREE.OctahedronGeometry(0.13, 0);
+    geo.scale(1, 1, 2.6);
+    geo.computeVertexNormals();
+
+    // material.color = #ffffff to prevent double-multiplication with instanceColor
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      metalness: 0.85,
+      roughness: 0.4,
+      envMapIntensity: 1.5,
+    });
+
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+
+    // Assign deterministic ±10% brightness variation around #C7D8E8 via setColorAt
+    const rng = mulberry32(1337);
+    const tmpColor = new THREE.Color();
+    const matArr = mesh.instanceMatrix.array;
+
+    for (let i = 0; i < count; i++) {
+      const gain = 0.9 + rng() * 0.2;
+      const r = Math.min(1, BASE_FISH_R * gain);
+      const g = Math.min(1, BASE_FISH_G * gain);
+      const b = Math.min(1, BASE_FISH_B * gain);
+      tmpColor.setRGB(r, g, b, THREE.SRGBColorSpace);
+      mesh.setColorAt(i, tmpColor);
+
+      // Initialize each instance matrix to identity (+z forward) for safe fallback if |v| < 1e-6 on frame 0
+      const o = i * 16;
+      matArr[o] = 1;
+      matArr[o + 1] = 0;
+      matArr[o + 2] = 0;
+      matArr[o + 3] = 0;
+      matArr[o + 4] = 0;
+      matArr[o + 5] = 1;
+      matArr[o + 6] = 0;
+      matArr[o + 7] = 0;
+      matArr[o + 8] = 0;
+      matArr[o + 9] = 0;
+      matArr[o + 10] = 1;
+      matArr[o + 11] = 0;
+      matArr[o + 12] = 0;
+      matArr[o + 13] = 0;
+      matArr[o + 14] = 0;
+      matArr[o + 15] = 1;
+    }
+
+    if (mesh.instanceColor) {
+      mesh.instanceColor.needsUpdate = true;
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    return mesh;
+  }
+
+  function buildPredatorMesh() {
+    const group = new THREE.Group();
+    group.visible = false;
+    group.frustumCulled = false;
+
+    // Dark streamlined capsule body of total length 2.4 along local Z (radius 0.22, cylinder 1.96 -> 1.96 + 2*0.22 = 2.40)
+    const bodyGeo = new THREE.CapsuleGeometry(0.22, 1.96, 8, 16);
+    bodyGeo.rotateX(Math.PI / 2);
+    bodyGeo.scale(0.82, 1.0, 1.0);
+    bodyGeo.computeVertexNormals();
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0x162436,
+      metalness: 0.32,
+      roughness: 0.48,
+      envMapIntensity: 0.45,
+    });
+    const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+    bodyMesh.frustumCulled = false;
+    group.add(bodyMesh);
+
+    // Forked caudal fin flat plate at the tail (-Z), lying in YZ plane
+    // Shape in XY rotated by +PI/2 around Y maps (x, y, 0) -> (0, y, -x)
+    const finShape = new THREE.Shape();
+    finShape.moveTo(1.06, 0.09);
+    finShape.lineTo(1.68, 0.42);
+    finShape.lineTo(1.38, 0.0);
+    finShape.lineTo(1.68, -0.42);
+    finShape.lineTo(1.06, -0.09);
+    finShape.closePath();
+
+    const finGeo = new THREE.ShapeGeometry(finShape);
+    finGeo.rotateY(Math.PI / 2);
+    finGeo.computeVertexNormals();
+
+    const finMat = new THREE.MeshStandardMaterial({
+      color: 0x0e1928,
+      metalness: 0.24,
+      roughness: 0.56,
+      envMapIntensity: 0.38,
+      side: THREE.DoubleSide,
+    });
+    const finMesh = new THREE.Mesh(finGeo, finMat);
+    finMesh.frustumCulled = false;
+    group.add(finMesh);
+
+    return group;
+  }
+
+  function updateOuterCamera() {
+    if (!camera) return;
+    const cosEl = Math.cos(el);
+    camera.position.set(
+      dist * cosEl * Math.sin(az),
+      dist * Math.sin(el),
+      dist * cosEl * Math.cos(az)
+    );
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+  }
+
+  function updateInnerCamera(t) {
+    if (!camera) return;
+    const ang = 0.05 * t;
+    camera.position.set(0, 0.4, 0);
+    camera.up.set(0, 1, 0);
+    // Target y = 0.4 keeps sightline strictly horizontal: dir(t) = (cos(0.05*t), 0, sin(0.05*t))
+    camera.lookAt(Math.cos(ang), 0.4, Math.sin(ang));
+    camera.updateMatrixWorld();
+  }
+
+  function syncSize() {
+    if (!renderer || !camera || !canvasEl) return;
+    const winW = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const winH = typeof window !== 'undefined' ? window.innerHeight : 0;
+    const w = Math.max(1, canvasEl.clientWidth || winW || canvasEl.width || 1000);
+    const h = Math.max(1, canvasEl.clientHeight || winH || canvasEl.height || 1000);
+    const rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const dpr = Math.min(rawDpr, 2);
+
+    if (w !== lastW || h !== lastH || dpr !== lastDpr) {
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  function applyPredatorState(pred) {
+    if (!predatorGroup) return;
+    if (!pred || !pred.visible || !pred.pos) {
+      predatorGroup.visible = false;
+      return;
+    }
+
+    predatorGroup.visible = true;
+    predatorGroup.position.set(pred.pos[0], pred.pos[1], pred.pos[2]);
+
+    if (pred.dir) {
+      const dx = pred.dir[0];
+      const dy = pred.dir[1];
+      const dz = pred.dir[2];
+      const lenSq = dx * dx + dy * dy + dz * dz;
+      if (lenSq >= VELOCITY_EPS_SQ) {
+        const invLen = 1 / Math.sqrt(lenSq);
+        const fx = dx * invLen;
+        const fy = dy * invLen;
+        const fz = dz * invLen;
+
+        let rx;
+        let ry;
+        let rz;
+        if (Math.abs(fy) < 0.999) {
+          // worldUp (0, 1, 0) x fwd = (fz, 0, -fx)
+          const invR = 1 / Math.hypot(fz, fx);
+          rx = fz * invR;
+          ry = 0;
+          rz = -fx * invR;
+        } else {
+          // fallbackUp (0, 0, 1) x fwd = (-fy, fx, 0)
+          const invR = 1 / Math.hypot(fy, fx);
+          rx = -fy * invR;
+          ry = fx * invR;
+          rz = 0;
+        }
+
+        // up = fwd x right
+        const ux = fy * rz - fz * ry;
+        const uy = fz * rx - fx * rz;
+        const uz = fx * ry - fy * rx;
+
+        predRight.set(rx, ry, rz);
+        predUp.set(ux, uy, uz);
+        predFwd.set(fx, fy, fz);
+        predRotMat.makeBasis(predRight, predUp, predFwd);
+        predatorGroup.quaternion.setFromRotationMatrix(predRotMat);
+      }
+    }
+  }
+
+  function init(canvas) {
+    // Clean up prior instance if init is called again
+    if (resizeHandler && typeof window !== 'undefined') {
+      window.removeEventListener('resize', resizeHandler);
+      resizeHandler = null;
+    }
+    if (envRenderTarget) {
+      envRenderTarget.dispose();
+      envRenderTarget = null;
+    }
+    if (bgTexture && typeof bgTexture.dispose === 'function') {
+      bgTexture.dispose();
+      bgTexture = null;
+    }
+    if (renderer) {
+      renderer.dispose();
+      renderer = null;
+    }
+
+    canvasEl = canvas;
+    lastW = 0;
+    lastH = 0;
+    lastDpr = 0;
+    hasRendered = false;
+
+    renderer = new THREE.WebGLRenderer({
+      canvas: canvasEl,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = false;
+
+    scene = new THREE.Scene();
+    bgTexture = createOceanBackgroundTexture();
+    scene.background = bgTexture;
+    scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
+
+    envRenderTarget = createOceanEnvironment(renderer);
+    if (envRenderTarget) {
+      scene.environment = envRenderTarget.texture;
+    }
+
+    camera = new THREE.PerspectiveCamera(FOV, 1, NEAR, FAR);
+    camera.up.set(0, 1, 0);
+
+    // Lighting (§3): Key directional light + Hemisphere light (no shadows)
+    const keyLight = new THREE.DirectionalLight(0xeef8ff, 2.5);
+    keyLight.position.set(5, 18, 12);
+    keyLight.castShadow = false;
+    scene.add(keyLight);
+
+    const hemiLight = new THREE.HemisphereLight(0x9ce2ff, 0x164a75, 1.15);
+    scene.add(hemiLight);
+
+    // Fish InstancedMesh (N = 1500)
+    fishCount = Ball && Number.isInteger(Ball.N) && Ball.N > 0 ? Ball.N : 1500;
+    fishMesh = buildFishInstancedMesh(fishCount);
+    scene.add(fishMesh);
+
+    // Predator mesh (P3 strike visual)
+    predatorGroup = buildPredatorMesh();
+    scene.add(predatorGroup);
+    if (pendingPredator !== null) {
+      applyPredatorState(pendingPredator);
+      pendingPredator = null;
+    }
+
+    syncSize();
+    if (camMode === 'in') {
+      updateInnerCamera(lastSimT);
+    } else {
+      updateOuterCamera();
+    }
+
+    if (typeof window !== 'undefined') {
+      resizeHandler = () => {
+        syncSize();
+        if (hasRendered && renderer && scene && camera) {
+          renderer.render(scene, camera);
+        }
+      };
+      window.addEventListener('resize', resizeHandler);
+    }
+  }
+
+  function render(school, t, strikes) {
+    if (!renderer || !scene || !camera || !fishMesh) return;
+    syncSize();
+
+    const simT = Number.isFinite(t) ? t : 0;
+    lastSimT = simT;
+
+    if (camMode === 'in') {
+      updateInnerCamera(simT);
+    }
+
+    if (school && school.fish && Ball && typeof Ball.positionAt === 'function') {
+      const activeStrikes = strikes || EMPTY_STRIKES;
+      const count = Math.min(fishCount, school.fish.length);
+      const tNext = simT + VELOCITY_DT;
+      const matArr = fishMesh.instanceMatrix.array;
+
+      for (let i = 0; i < count; i++) {
+        const p0 = Ball.positionAt(school, i, simT, activeStrikes);
+        const x0 = p0[0];
+        const y0 = p0[1];
+        const z0 = p0[2];
+        const p1 = Ball.positionAt(school, i, tNext, activeStrikes);
+
+        const vx = p1[0] - x0;
+        const vy = p1[1] - y0;
+        const vz = p1[2] - z0;
+        const vLenSq = vx * vx + vy * vy + vz * vz;
+
+        const o = i * 16;
+
+        // If |v| < 1e-6, preserve previous frame's orientation basis in matArr[o..o+11]
+        if (vLenSq >= VELOCITY_EPS_SQ) {
+          const invLen = 1 / Math.sqrt(vLenSq);
+          const fx = vx * invLen;
+          const fy = vy * invLen;
+          const fz = vz * invLen;
+
+          let rx;
+          let ry;
+          let rz;
+          if (Math.abs(fy) < 0.999) {
+            // worldUp (0, 1, 0) x fwd = (fz, 0, -fx)
+            const invR = 1 / Math.hypot(fz, fx);
+            rx = fz * invR;
+            ry = 0;
+            rz = -fx * invR;
+          } else {
+            // fallbackUp (0, 0, 1) x fwd = (-fy, fx, 0)
+            const invR = 1 / Math.hypot(fy, fx);
+            rx = -fy * invR;
+            ry = fx * invR;
+            rz = 0;
+          }
+
+          // up = fwd x right (right-handed basis: col0=right, col1=up, col2=fwd=+z)
+          const ux = fy * rz - fz * ry;
+          const uy = fz * rx - fx * rz;
+          const uz = fx * ry - fy * rx;
+
+          matArr[o] = rx;
+          matArr[o + 1] = ry;
+          matArr[o + 2] = rz;
+          matArr[o + 3] = 0;
+
+          matArr[o + 4] = ux;
+          matArr[o + 5] = uy;
+          matArr[o + 6] = uz;
+          matArr[o + 7] = 0;
+
+          matArr[o + 8] = fx;
+          matArr[o + 9] = fy;
+          matArr[o + 10] = fz;
+          matArr[o + 11] = 0;
+        }
+
+        matArr[o + 12] = x0;
+        matArr[o + 13] = y0;
+        matArr[o + 14] = z0;
+        matArr[o + 15] = 1;
+      }
+
+      fishMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    hasRendered = true;
+    renderer.render(scene, camera);
+  }
+
+  function setPredator(pred) {
+    if (!predatorGroup) {
+      pendingPredator = pred || null;
+      return;
+    }
+    applyPredatorState(pred);
+  }
+
+  function applyOrbit(dAz, dEl) {
+    if (camMode === 'in') return;
+    if (Number.isFinite(dAz)) {
+      az += dAz;
+    }
+    if (Number.isFinite(dEl)) {
+      el = clamp(el + dEl, MIN_EL, MAX_EL);
+    }
+    updateOuterCamera();
+    if (hasRendered && renderer && scene && camera) {
+      renderer.render(scene, camera);
+    }
+  }
+
+  function applyZoom(factor) {
+    if (camMode === 'in') return;
+    if (!Number.isFinite(factor) || factor <= 0) return;
+    dist = clamp(dist * factor, MIN_DIST, MAX_DIST);
+    updateOuterCamera();
+    if (hasRendered && renderer && scene && camera) {
+      renderer.render(scene, camera);
+    }
+  }
+
+  function resetCamera() {
+    if (camMode === 'in') return;
+    dist = INIT_DIST;
+    az = INIT_AZ;
+    el = INIT_EL;
+    updateOuterCamera();
+    if (hasRendered && renderer && scene && camera) {
+      renderer.render(scene, camera);
+    }
+  }
+
+  function getCamera() {
+    return camera;
+  }
+
+  function setPresetCam(mode) {
+    camMode = mode === 'in' ? 'in' : 'out';
+    if (camMode === 'in') {
+      updateInnerCamera(lastSimT);
+    } else {
+      updateOuterCamera();
+    }
+    if (hasRendered && renderer && scene && camera) {
+      renderer.render(scene, camera);
+    }
+  }
+
+  function projectedDiameterPx() {
+    const halfFovRad = ((FOV * Math.PI) / 180) / 2;
+    return (1000 * 5.56) / (dist * Math.tan(halfFovRad));
+  }
+
+  return {
+    init,
+    render,
+    setPredator,
+    applyOrbit,
+    applyZoom,
+    resetCamera,
+    getCamera,
+    setPresetCam,
+    projectedDiameterPx,
+  };
+}
+
+TB.View = createView(THREE, TB.Ball);
+
+// =============================================================================
+// TB.Input — Pointer Orbit, Zoom & Tap Ray-Strike (§4.1, §4.3, §10)
+// =============================================================================
+function createInput(THREE) {
+  const ORBIT_RAD_PER_PX = 0.005;
+  const WHEEL_ZOOM_BASE = 1.0015;
+  const TAP_MAX_MOVE_PX = 5;
+  const STRIKE_REJECT_RADIUS = 6.5;
+  const STRIKE_CLAMP_RADIUS = 4.6;
+
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const closestPoint = new THREE.Vector3();
+
+  let view = null;
+  let callbacks = null;
+  let canvas = null;
+  let enabled = true;
+  let cleanup = null;
+
+  const activePointers = new Map();
+  let primaryPointerId = null;
+  let downX = 0;
+  let downY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let maxMoveDist = 0;
+  let wasMultiTouch = false;
+  let prevPinchDist = null;
+
+  function releaseCapture(pointerId) {
+    if (canvas && typeof canvas.releasePointerCapture === 'function') {
+      try {
+        canvas.releasePointerCapture(pointerId);
+      } catch (_) {
+        // Ignore when pointer capture is not active (e.g. synthetic events).
+      }
+    }
+  }
+
+  function clearPointers() {
+    for (const pointerId of activePointers.keys()) {
+      releaseCapture(pointerId);
+    }
+    activePointers.clear();
+    primaryPointerId = null;
+    wasMultiTouch = false;
+    prevPinchDist = null;
+    maxMoveDist = 0;
+  }
+
+  function getPinchDistance() {
+    const iter = activePointers.values();
+    const a = iter.next().value;
+    const b = iter.next().value;
+    if (!a || !b) return null;
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+
+  function syncRemainingPointers() {
+    if (activePointers.size === 0) {
+      primaryPointerId = null;
+      wasMultiTouch = false;
+      prevPinchDist = null;
+      maxMoveDist = 0;
+    } else if (activePointers.size === 1) {
+      const [remId, remPos] = activePointers.entries().next().value;
+      primaryPointerId = remId;
+      lastX = remPos.x;
+      lastY = remPos.y;
+      prevPinchDist = null;
+    } else if (activePointers.size === 2) {
+      primaryPointerId = null;
+      prevPinchDist = getPinchDistance();
+    } else {
+      primaryPointerId = null;
+      prevPinchDist = null;
+    }
+  }
+
+  function handleTap(clientX, clientY) {
+    if (!enabled || !canvas || !view || typeof view.getCamera !== 'function') return;
+    const camera = view.getCamera();
+    if (!camera) return;
+
+    const rect = canvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    if (typeof camera.updateMatrixWorld === 'function') {
+      camera.updateMatrixWorld();
+    }
+
+    ndc.set(ndcX, ndcY);
+    raycaster.setFromCamera(ndc, camera);
+
+    const { origin, direction } = raycaster.ray;
+    const t = Math.max(0, -origin.dot(direction));
+    closestPoint.copy(origin).addScaledVector(direction, t);
+
+    const dist = closestPoint.length();
+    if (!Number.isFinite(dist) || dist > STRIKE_REJECT_RADIUS) {
+      return;
+    }
+
+    if (dist > STRIKE_CLAMP_RADIUS) {
+      closestPoint.multiplyScalar(STRIKE_CLAMP_RADIUS / dist);
+    }
+
+    if (callbacks && typeof callbacks.onTap === 'function') {
+      callbacks.onTap([closestPoint.x, closestPoint.y, closestPoint.z]);
+    }
+  }
+
+  function onPointerDown(e) {
+    if (!enabled) return;
+    if (e.button !== undefined && e.button !== 0) return;
+
+    const pointerId = e.pointerId ?? 0;
+    activePointers.set(pointerId, { x: e.clientX, y: e.clientY });
+
+    if (canvas && typeof canvas.setPointerCapture === 'function') {
+      try {
+        canvas.setPointerCapture(pointerId);
+      } catch (_) {
+        // Ignore if pointer capture is unsupported or synthetic event.
+      }
+    }
+
+    if (activePointers.size === 1) {
+      primaryPointerId = pointerId;
+      downX = e.clientX;
+      downY = e.clientY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      maxMoveDist = 0;
+      wasMultiTouch = false;
+      prevPinchDist = null;
+    } else if (activePointers.size === 2) {
+      wasMultiTouch = true;
+      primaryPointerId = null;
+      prevPinchDist = getPinchDistance();
+    } else {
+      wasMultiTouch = true;
+      primaryPointerId = null;
+      prevPinchDist = null;
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!enabled) return;
+    const pointerId = e.pointerId ?? 0;
+    if (!activePointers.has(pointerId)) return;
+
+    activePointers.set(pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2) {
+      const dist = getPinchDistance();
+      if (prevPinchDist !== null && prevPinchDist > 1e-3 && dist !== null && dist > 1e-3) {
+        const factor = prevPinchDist / dist;
+        if (factor !== 1 && callbacks && typeof callbacks.onZoom === 'function') {
+          callbacks.onZoom(factor);
+        }
+      }
+      prevPinchDist = dist;
+      return;
+    }
+
+    if (activePointers.size === 1 && pointerId === primaryPointerId) {
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      if (!wasMultiTouch) {
+        const moveDist = Math.hypot(e.clientX - downX, e.clientY - downY);
+        if (moveDist > maxMoveDist) {
+          maxMoveDist = moveDist;
+        }
+      }
+
+      if ((dx !== 0 || dy !== 0) && callbacks && typeof callbacks.onOrbit === 'function') {
+        callbacks.onOrbit(-dx * ORBIT_RAD_PER_PX, dy * ORBIT_RAD_PER_PX);
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    const pointerId = e.pointerId ?? 0;
+    if (!activePointers.has(pointerId)) return;
+
+    const isTapCandidate =
+      enabled &&
+      !wasMultiTouch &&
+      activePointers.size === 1 &&
+      pointerId === primaryPointerId;
+
+    let isTap = false;
+    if (isTapCandidate) {
+      const endDist = Math.hypot(e.clientX - downX, e.clientY - downY);
+      if (endDist > maxMoveDist) {
+        maxMoveDist = endDist;
+      }
+      isTap = maxMoveDist <= TAP_MAX_MOVE_PX;
+    }
+
+    activePointers.delete(pointerId);
+    releaseCapture(pointerId);
+    syncRemainingPointers();
+
+    if (isTap) {
+      handleTap(e.clientX, e.clientY);
+    }
+  }
+
+  function onPointerAbort(e) {
+    const pointerId = e.pointerId ?? 0;
+    if (!activePointers.has(pointerId)) return;
+    activePointers.delete(pointerId);
+    releaseCapture(pointerId);
+    syncRemainingPointers();
+  }
+
+  function onWheel(e) {
+    if (!enabled) return;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    const deltaY = Number(e.deltaY) || 0;
+    if (deltaY === 0) return;
+    const factor = Math.pow(WHEEL_ZOOM_BASE, deltaY);
+    if (callbacks && typeof callbacks.onZoom === 'function') {
+      callbacks.onZoom(factor);
+    }
+  }
+
+  function detach() {
+    clearPointers();
+    if (cleanup) {
+      cleanup();
+      cleanup = null;
+    }
+  }
+
+  function init(nextView, nextCallbacks) {
+    detach();
+    view = nextView;
+    callbacks = nextCallbacks || {};
+    canvas = typeof document !== 'undefined' ? document.getElementById('gl-canvas') : null;
+    if (!canvas) return;
+
+    if (canvas.style) {
+      canvas.style.touchAction = 'none';
+    }
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerAbort);
+    canvas.addEventListener('lostpointercapture', onPointerAbort);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    const boundCanvas = canvas;
+    cleanup = () => {
+      boundCanvas.removeEventListener('pointerdown', onPointerDown);
+      boundCanvas.removeEventListener('pointermove', onPointerMove);
+      boundCanvas.removeEventListener('pointerup', onPointerUp);
+      boundCanvas.removeEventListener('pointercancel', onPointerAbort);
+      boundCanvas.removeEventListener('lostpointercapture', onPointerAbort);
+      boundCanvas.removeEventListener('wheel', onWheel);
+    };
+  }
+
+  function setEnabled(mode) {
+    if (mode === 'in') {
+      enabled = false;
+      clearPointers();
+    } else if (mode === 'out') {
+      enabled = true;
+    }
+  }
+
+  return { init, setEnabled };
+}
+
+TB.Input = createInput(THREE);
+
+// =============================================================================
+// TB.UI — HUD, Controls, Presets & Sim Clock (§4.2, §4.3, §5, §8, §10)
+// =============================================================================
+// TB.UI — HUD, controls, preset progression, and simulation clock
+// Spec: §4.2, §4.3, §5, §6, §7 CP8, §8, §10
+
+function createUI(Ball) {
+  const SEED = 7;
+  const SPEEDS = [0.25, 0.5, 1, 2, 4];
+  const DEFAULT_SPEED_IDX = 2; // ×1
+  const MAX_FRAME_DT = 0.1;
+  const STRIKE_PRUNE_DT = 3.0;
+  const STRIKE_FLASH_DT = 1.2;
+  const PRESET_DONE_SEC = 26;
+  const PREDATOR_HALF_SPAN = 11;
+  const PREDATOR_SPEED = 15;
+  const PREDATOR_TO_STRIKE = PREDATOR_HALF_SPAN / PREDATOR_SPEED; // 11 / 15
+  const PREDATOR_DURATION = (2 * PREDATOR_HALF_SPAN) / PREDATOR_SPEED; // 22 / 15
+
+  const TITLE_TEXT = 'イワシ玉のフラッシュ・エクスパンション';
+  const REF_LINE_TEXT = 'モデル: 殻状の魚群 N=1500 ／ 突進点から放射状に弾け、外縁から戻る';
+
+  function scaleToLength(v, targetLen) {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (len === 0) return [targetLen, 0, 0];
+    const s = targetLen / len;
+    return [v[0] * s, v[1] * s, v[2] * s];
+  }
+
+  // P2 preset strikes: normalized to exact |P| = 4.65 (double precision, no rounding)
+  const P2_STRIKES = [
+    { t0: 6, P: scaleToLength([4.6, 0.6, 0], 4.65) },
+    { t0: 14, P: scaleToLength([-1.5, 1.2, 4.4], 4.65) },
+    { t0: 22, P: scaleToLength([0.5, -1.8, -4.2], 4.65) },
+  ];
+
+  // P3 preset predator passes: start at t_start, strike at t0 = t_start + 11/15, visible in [t_start, t_start + 22/15]
+  const P3_PASSES = [
+    { tStart: 4, S: [2.2, 0.3, 0], dir: scaleToLength([1, 0.15, 0.2], 1) },
+    { tStart: 11, S: [-1.6, -0.4, 1.2], dir: scaleToLength([-0.8, 0.3, -0.5], 1) },
+    { tStart: 18, S: [0.4, 2.0, -1.0], dir: scaleToLength([0.2, -0.4, 1], 1) },
+  ].map((p) => ({
+    tStart: p.tStart,
+    t0: p.tStart + PREDATOR_TO_STRIKE,
+    tEnd: p.tStart + PREDATOR_DURATION,
+    S: p.S,
+    dir: p.dir,
+  }));
+
+  /**
+   * Pure preset sampler (§4.2, §10)
+   * @param {'P1' | 'P2' | 'P3' | null | undefined} presetId
+   * @param {number} tSec
+   * @returns {{ camMode: 'out' | 'in', dueStrikes: Array<{ t0: number, P: number[], dir: number[] | null }>, predator: { visible: boolean, pos: number[], dir: number[] } | null, done: boolean }}
+   */
+  function samplePreset(presetId, tSec) {
+    if (presetId === 'P1') {
+      return {
+        camMode: 'out',
+        dueStrikes: [],
+        predator: null,
+        done: false,
+      };
+    }
+
+    if (presetId === 'P2') {
+      const dueStrikes = [];
+      for (let i = 0; i < P2_STRIKES.length; i++) {
+        const s = P2_STRIKES[i];
+        if (s.t0 <= tSec) {
+          dueStrikes.push({
+            t0: s.t0,
+            P: [s.P[0], s.P[1], s.P[2]],
+            dir: null,
+          });
+        }
+      }
+      return {
+        camMode: 'in',
+        dueStrikes,
+        predator: null,
+        done: tSec >= PRESET_DONE_SEC,
+      };
+    }
+
+    if (presetId === 'P3') {
+      const dueStrikes = [];
+      let predator = null;
+      for (let i = 0; i < P3_PASSES.length; i++) {
+        const pass = P3_PASSES[i];
+        if (pass.t0 <= tSec) {
+          dueStrikes.push({
+            t0: pass.t0,
+            P: [pass.S[0], pass.S[1], pass.S[2]],
+            dir: [pass.dir[0], pass.dir[1], pass.dir[2]],
+          });
+        }
+        if (predator === null && tSec >= pass.tStart && tSec <= pass.tEnd) {
+          const offset = -PREDATOR_HALF_SPAN + PREDATOR_SPEED * (tSec - pass.tStart);
+          predator = {
+            visible: true,
+            pos: [
+              pass.S[0] + pass.dir[0] * offset,
+              pass.S[1] + pass.dir[1] * offset,
+              pass.S[2] + pass.dir[2] * offset,
+            ],
+            dir: [pass.dir[0], pass.dir[1], pass.dir[2]],
+          };
+        }
+      }
+      return {
+        camMode: 'out',
+        dueStrikes,
+        predator,
+        done: tSec >= PRESET_DONE_SEC,
+      };
+    }
+
+    return {
+      camMode: 'out',
+      dueStrikes: [],
+      predator: null,
+      done: false,
+    };
+  }
+
+  // Mutable runtime state (owned by UI after init)
+  let school = null;
+  let viewRef = null;
+  let inputRef = null;
+
+  let presetId = null;
+  let playing = true;
+  let speedIdx = DEFAULT_SPEED_IDX;
+  let t = 0;
+  let strikes = [];
+  let strikeCount = 0;
+  let lastStrikeT = -Infinity;
+  let firedPresetStrikeCount = 0;
+
+  let lastNow = null;
+  let rafId = null;
+  let listenersBound = false;
+
+  // Cached DOM handles
+  let elCanvas = null;
+  let elTitle = null;
+  let elHudCount = null;
+  let elHudSpread = null;
+  let elHudState = null;
+  let elStrikeInfo = null;
+  let elBtnP1 = null;
+  let elBtnP2 = null;
+  let elBtnP3 = null;
+  let elBtnPlay = null;
+  let elBtnSpeed = null;
+  let elBtnReset = null;
+  let elBtnCam = null;
+  let elRefLine = null;
+
+  function pruneStrikes(nowT) {
+    let writeIdx = 0;
+    for (let i = 0; i < strikes.length; i++) {
+      const s = strikes[i];
+      if (nowT - s.t0 <= STRIKE_PRUNE_DT) {
+        strikes[writeIdx++] = s;
+      }
+    }
+    strikes.length = writeIdx;
+  }
+
+  function applyPresetFrame() {
+    if (presetId === null) {
+      if (viewRef) viewRef.setPredator(null);
+      return;
+    }
+
+    const ps = samplePreset(presetId, t);
+
+    if (ps.dueStrikes.length > firedPresetStrikeCount) {
+      for (let i = firedPresetStrikeCount; i < ps.dueStrikes.length; i++) {
+        const ds = ps.dueStrikes[i];
+        const strike = Ball.makeStrike(school, ds.t0, [ds.P[0], ds.P[1], ds.P[2]]);
+        strikes.push(strike);
+        strikeCount += 1;
+        if (ds.t0 > lastStrikeT) {
+          lastStrikeT = ds.t0;
+        }
+      }
+      firedPresetStrikeCount = ps.dueStrikes.length;
+    }
+
+    if (viewRef) {
+      viewRef.setPredator(ps.predator);
+    }
+  }
+
+  function updateControls() {
+    const isP1 = presetId === 'P1';
+    const isP2 = presetId === 'P2';
+    const isP3 = presetId === 'P3';
+
+    if (elBtnP1) {
+      elBtnP1.classList.toggle('active', isP1);
+      elBtnP1.classList.toggle('is-active', isP1);
+      elBtnP1.setAttribute('aria-pressed', String(isP1));
+    }
+    if (elBtnP2) {
+      elBtnP2.classList.toggle('active', isP2);
+      elBtnP2.classList.toggle('is-active', isP2);
+      elBtnP2.setAttribute('aria-pressed', String(isP2));
+    }
+    if (elBtnP3) {
+      elBtnP3.classList.toggle('active', isP3);
+      elBtnP3.classList.toggle('is-active', isP3);
+      elBtnP3.setAttribute('aria-pressed', String(isP3));
+    }
+    if (elBtnPlay) {
+      elBtnPlay.textContent = playing ? '一時停止' : '再生';
+      elBtnPlay.classList.toggle('is-paused', !playing);
+      elBtnPlay.setAttribute('aria-pressed', String(playing));
+    }
+    if (elBtnSpeed) {
+      elBtnSpeed.textContent = `×${SPEEDS[speedIdx]}`;
+    }
+    if (elBtnCam) {
+      elBtnCam.disabled = isP2;
+      elBtnCam.classList.toggle('is-disabled', isP2);
+      elBtnCam.setAttribute('aria-disabled', String(isP2));
+    }
+    if (elCanvas) {
+      elCanvas.classList.toggle('is-cam-in', isP2);
+    }
+  }
+
+  function updateHUD() {
+    if (elHudCount) {
+      const count = typeof Ball.N === 'number' ? Ball.N : 1500;
+      elHudCount.textContent = `${count} 匹`;
+    }
+
+    if (elHudSpread && school) {
+      const stats = Ball.statsAt(school, t, strikes);
+      const mean0 = typeof Ball.MEAN0 === 'number' ? Ball.MEAN0 : 3.878;
+      const spreadPct = (stats.meanR / mean0) * 100;
+      elHudSpread.textContent = `広がり ${spreadPct.toFixed(1)}%`;
+    }
+
+    if (elHudState) {
+      let minDt = Infinity;
+      for (let i = 0; i < strikes.length; i++) {
+        const dt = t - strikes[i].t0;
+        if (dt >= 0 && dt < minDt) {
+          minDt = dt;
+        }
+      }
+
+      let stateText = '玉は安定';
+      let stateCls = 'state-stable';
+      if (minDt < 0.6) {
+        stateText = '弾けた！';
+        stateCls = 'state-burst';
+      } else if (minDt < 3.0) {
+        stateText = '戻りつつある';
+        stateCls = 'state-recover';
+      }
+
+      elHudState.textContent = stateText;
+      elHudState.classList.toggle('state-stable', stateCls === 'state-stable');
+      elHudState.classList.toggle('state-burst', stateCls === 'state-burst');
+      elHudState.classList.toggle('state-recover', stateCls === 'state-recover');
+    }
+
+    if (elStrikeInfo) {
+      if (strikeCount <= 0) {
+        elStrikeInfo.textContent = '';
+        elStrikeInfo.classList.remove('is-fresh');
+      } else {
+        const sinceLast = t - lastStrikeT;
+        const isFresh = sinceLast >= 0 && sinceLast <= STRIKE_FLASH_DT;
+        elStrikeInfo.textContent = isFresh
+          ? `突進！（通算 ${strikeCount} 回）`
+          : `（通算 ${strikeCount} 回）`;
+        elStrikeInfo.classList.toggle('is-fresh', isFresh);
+      }
+    }
+  }
+
+  function renderFrame() {
+    if (viewRef && school) {
+      viewRef.render(school, t, strikes);
+    }
+  }
+
+  function startPreset(id) {
+    presetId = id;
+    t = 0;
+    strikes = [];
+    strikeCount = 0;
+    lastStrikeT = -Infinity;
+    firedPresetStrikeCount = 0;
+    playing = true;
+    lastNow = null;
+
+    const ps = samplePreset(presetId, 0);
+    if (viewRef) {
+      viewRef.setPresetCam(ps.camMode);
+      if (presetId === 'P1') {
+        viewRef.resetCamera();
+      }
+    }
+    if (inputRef) {
+      inputRef.setEnabled(ps.camMode);
+    }
+
+    applyPresetFrame();
+    updateControls();
+    updateHUD();
+    renderFrame();
+  }
+
+  function resetAll() {
+    // Preserve current playback speed (speedIdx unchanged per §4.3)
+    presetId = null;
+    t = 0;
+    strikes = [];
+    strikeCount = 0;
+    lastStrikeT = -Infinity;
+    firedPresetStrikeCount = 0;
+    playing = true;
+    lastNow = null;
+
+    if (viewRef) {
+      viewRef.setPresetCam('out');
+      viewRef.setPredator(null);
+    }
+    if (inputRef) {
+      inputRef.setEnabled('out');
+    }
+
+    updateControls();
+    updateHUD();
+    renderFrame();
+  }
+
+  function handleOrbit(dAz, dEl) {
+    if (presetId === 'P2' || !viewRef) return;
+    viewRef.applyOrbit(dAz, dEl);
+    if (!playing) {
+      renderFrame();
+    }
+  }
+
+  function handleZoom(factor) {
+    if (presetId === 'P2' || !viewRef) return;
+    viewRef.applyZoom(factor);
+    if (!playing) {
+      renderFrame();
+    }
+  }
+
+  function handleTap(P) {
+    if (presetId === 'P2' || !school) return;
+    if (
+      !Array.isArray(P) ||
+      P.length < 3 ||
+      !Number.isFinite(P[0]) ||
+      !Number.isFinite(P[1]) ||
+      !Number.isFinite(P[2])
+    ) {
+      return;
+    }
+
+    const point = [P[0], P[1], P[2]];
+    const strike = Ball.makeStrike(school, t, point);
+    strikes.push(strike);
+    strikeCount += 1;
+    lastStrikeT = t;
+
+    pruneStrikes(t);
+    updateHUD();
+    renderFrame();
+  }
+
+  function tick(now) {
+    if (lastNow === null) {
+      lastNow = now;
+    } else {
+      const rawDt = Math.max(0, (now - lastNow) / 1000);
+      lastNow = now;
+      const clampedDt = Math.min(rawDt, MAX_FRAME_DT);
+
+      if (playing && clampedDt > 0) {
+        t += clampedDt * SPEEDS[speedIdx];
+      }
+    }
+
+    applyPresetFrame();
+    pruneStrikes(t);
+    updateHUD();
+    renderFrame();
+
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function init(view, input) {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+
+    viewRef = view;
+    inputRef = input;
+    school = Ball.createSchool(SEED);
+
+    // Cache all 14 DOM elements
+    elCanvas = document.getElementById('gl-canvas');
+    elTitle = document.getElementById('app-title');
+    elHudCount = document.getElementById('hud-count');
+    elHudSpread = document.getElementById('hud-spread');
+    elHudState = document.getElementById('hud-state');
+    elStrikeInfo = document.getElementById('strike-info');
+    elBtnP1 = document.getElementById('btn-p1');
+    elBtnP2 = document.getElementById('btn-p2');
+    elBtnP3 = document.getElementById('btn-p3');
+    elBtnPlay = document.getElementById('btn-play');
+    elBtnSpeed = document.getElementById('btn-speed');
+    elBtnReset = document.getElementById('btn-reset');
+    elBtnCam = document.getElementById('btn-cam');
+    elRefLine = document.getElementById('ref-line');
+
+    if (elTitle && elTitle.textContent !== TITLE_TEXT) {
+      elTitle.textContent = TITLE_TEXT;
+    }
+    if (elRefLine) {
+      elRefLine.textContent = REF_LINE_TEXT;
+    }
+
+    // Initial state (§4.3)
+    presetId = null;
+    playing = true;
+    speedIdx = DEFAULT_SPEED_IDX;
+    t = 0;
+    strikes = [];
+    strikeCount = 0;
+    lastStrikeT = -Infinity;
+    firedPresetStrikeCount = 0;
+    lastNow = null;
+
+    if (viewRef) {
+      viewRef.setPresetCam('out');
+      viewRef.setPredator(null);
+    }
+    if (inputRef) {
+      inputRef.init(viewRef, {
+        onOrbit: handleOrbit,
+        onZoom: handleZoom,
+        onTap: handleTap,
+      });
+      inputRef.setEnabled('out');
+    }
+
+    if (!listenersBound) {
+      if (elBtnP1) elBtnP1.addEventListener('click', () => startPreset('P1'));
+      if (elBtnP2) elBtnP2.addEventListener('click', () => startPreset('P2'));
+      if (elBtnP3) elBtnP3.addEventListener('click', () => startPreset('P3'));
+
+      if (elBtnPlay) {
+        elBtnPlay.addEventListener('click', () => {
+          playing = !playing;
+          if (playing) {
+            lastNow = null;
+          }
+          updateControls();
+          updateHUD();
+          renderFrame();
+        });
+      }
+
+      if (elBtnSpeed) {
+        elBtnSpeed.addEventListener('click', () => {
+          speedIdx = (speedIdx + 1) % SPEEDS.length;
+          updateControls();
+        });
+      }
+
+      if (elBtnReset) {
+        elBtnReset.addEventListener('click', () => resetAll());
+      }
+
+      if (elBtnCam) {
+        elBtnCam.addEventListener('click', () => {
+          if (presetId === 'P2' || !viewRef) return;
+          viewRef.resetCamera();
+          renderFrame();
+        });
+      }
+
+      listenersBound = true;
+    }
+
+    // Immediate first HUD sync & frame render, then start rAF loop
+    updateControls();
+    updateHUD();
+    renderFrame();
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function getState() {
+    return {
+      t,
+      strikes: strikes.slice(),
+      strikeCount,
+      presetId,
+    };
+  }
+
+  return {
+    init,
+    getState,
+    samplePreset,
+  };
+}
+
+TB.UI = createUI(TB.Ball);
+
+// =============================================================================
+// Expose window.TB & Boot (§8, §10)
+// =============================================================================
+window.TB = TB;
+
+const glCanvas = document.getElementById('gl-canvas');
+TB.View.init(glCanvas);
+TB.UI.init(TB.View, TB.Input);
+  </script>
+</body>
+</html>
