@@ -1,0 +1,1029 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>群舞 — Murmuration</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #04050c; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  /* 9:16 (1080x1920) is the master composition; the canvas is letterboxed into any window */
+  canvas#view {
+    display: block;
+    width: min(100vw, calc(100vh * 9 / 16));
+    height: min(100vh, calc(100vw * 16 / 9));
+  }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="stage"><canvas id="view" width="1080" height="1920"></canvas></div>
+
+<script type="module">
+import * as THREE from 'three';
+
+// =====================================================================================
+//  群舞 (Murmuration) — 1,000,000 birds, 60 s, state = pure function of time t
+//    Layer 1: 50,000 birds  — InstancedBufferGeometry, 2 triangles per bird
+//    Layer 2: 950,000 birds — THREE.Points, V-silhouette -> grain -> smoke in the fragment shader
+//  No per-bird CPU update loop: position, velocity and flap phase are evaluated in the
+//  vertex shader from (seed, t). Both layers include the same FLOCK_GLSL chunk.
+// =====================================================================================
+
+const WIDTH = 1080, HEIGHT = 1920, FPS = 24, DURATION = 60;
+const LAYER1_BIRDS = 50000;      // allocation sizes only — reported counts are read back from the buffers
+const LAYER2_BIRDS = 950000;
+
+const params = new URLSearchParams(location.search);
+const CAPTURE = params.has('capture');
+const ANTIALIAS = params.get('aa') !== '0';
+
+// ---------- console contract helpers ----------
+const TAG = '[群舞]';
+const log = (...a) => console.log(TAG, ...a);
+let errorCount = 0;
+window.addEventListener('error', () => { errorCount++; });
+window.addEventListener('unhandledrejection', () => { errorCount++; });
+{
+  const ce = console.error.bind(console);
+  console.error = (...a) => { errorCount++; ce(...a); };
+}
+
+// ---------- seeded PRNG (no Math.random anywhere) ----------
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// =====================================================================================
+//  Shared GLSL: flow field / morph functions. Included verbatim by BOTH layers.
+// =====================================================================================
+const FLOCK_GLSL = /* glsl */`
+#define PI 3.141592653589793
+#define TAU 6.283185307179586
+
+uniform float uT;        // time in seconds
+uniform float uFocalPx;  // pixels per world unit at depth 1
+uniform float uSpan;     // wingspan in world units
+uniform float uLoose;    // wander radius of fringe birds
+uniform vec3  uGlide;    // glide direction of the giant bird (unit)
+uniform vec2  uDriftV;   // (dragon ascent speed, giant-bird glide speed)
+uniform vec4  uBirdK;    // giant bird: (heading angle, scale, centre x, centre y)
+uniform int   uSamples;  // = 3: upper bound of time samples per bird (a uniform, so the sample loop is never unrolled)
+
+float sat(float x){ return clamp(x, 0.0, 1.0); }
+float sstep(float a, float b, float x){ float k = sat((x - a)/(b - a)); return k*k*(3.0 - 2.0*k); }
+float smoother(float x){ x = sat(x); return x*x*x*(x*(x*6.0 - 15.0) + 10.0); }
+float gau(float x){ return exp(-x*x); }
+float hash11(float p){ p = fract(p*0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+vec3  hash31(float p){ vec3 p3 = fract(vec3(p)*vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xxy + p3.yzz)*p3.zyx); }
+float softR(float w){ float w2 = w*w; float w4 = w2*w2; return sqrt(w)*(1.0 + 1.5*w4*w4*w); }  // disc with a sparse skirt
+float tri2(float a, float b){ return a + b - 1.0; }                                              // triangular in (-1, 1)
+
+// ---- world drift: the dragon climbs, the giant bird glides; the camera rides the same frame
+float issI(float a, float b, float t){ float x = sat((t - a)/(b - a)); float x3 = x*x*x; return (b - a)*(x3 - 0.5*x3*x) + max(t - b, 0.0); }
+vec3 worldDrift(float t){
+  float up = uDriftV.x*(issI(14.0, 16.5, t) - issI(28.0, 31.0, t));
+  float gl = uDriftV.y*issI(45.5, 48.5, t);
+  return vec3(0.0, up, 0.0) + uGlide*gl;
+}
+
+// =============================== ACT 1 — ribbon S-curve ===============================
+// The S passes close enough for single birds to resolve. Both ends run on into the distance (the tail low over
+// the horizon to the left, the head high to the upper right) and loosen into smoke on the way.
+vec2 ribbonEnds(float s){
+  float fa = max(0.08 - s, 0.0), tp = max(s - 0.92, 0.0);
+  return vec2(fa*fa/(fa + 0.20), tp*tp/(tp + 0.20));                // unbounded ramps, so the ends never pile up
+}
+vec3 ribbonAxis(float s, float t){
+  float sp = 0.5*(s + sqrt(s*s + 0.006));
+  float g = (s - 0.30)/0.30;
+  vec2 e = ribbonEnds(s);
+  float inS = sstep(0.45, 0.0, e.x)*sstep(0.50, 0.0, e.y);
+  float x = 66.0*sin(TAU*s)*inS - 700.0*e.x + 520.0*e.y
+          + 9.0*sin(TAU*2.6*s - 1.1*t + 0.5) + 7.0*sin(0.23*t + 2.0*s);
+  float y = 60.0 + 372.0*sp + 100.0*e.x + 540.0*e.y + 7.0*sin(TAU*2.2*s - 0.9*t + 2.0);
+  float z = 85.0*exp(-g*g) - 35.0 - 1800.0*e.x - 1340.0*e.y + 20.0*sin(TAU*1.9*s - 0.8*t);
+  return vec3(x, y, z);
+}
+vec3 ribbonPos(vec3 sa, vec4 sb, float t, out float soft){
+  float xx = 2.0*sa.x - 1.0;
+  float x2 = xx*xx, x4 = x2*x2;
+  float s0 = 0.35 + 0.70*xx + 0.75*xx*x4*x4;                        // nine birds in ten fly the S; the rest thin out along the two ends
+  float s = s0 + 0.022*t + 0.016*sin(TAU*3.0*s0 - 1.25*t + 1.0);    // birds stream up the band, bunching as they go
+  vec3 c = ribbonAxis(s, t);
+  vec3 T = normalize(ribbonAxis(s + 0.004, t) - ribbonAxis(s - 0.004, t));
+  vec2 e = ribbonEnds(s);
+  float ends = sstep(0.0, 0.42, max(e.x, e.y));
+  vec3 N0 = normalize(cross(T, normalize(mix(vec3(0.0, 0.28, 0.96), vec3(0.0, 1.0, 0.0), ends))));
+  vec3 B0 = cross(T, N0);
+  float tw = (1.5*sin(TAU*0.90*s - 0.45*t) + 0.22*t + 0.4)*(1.0 - ends);   // the band twists as it flows; far away it lies level
+  vec3 Wd = cos(tw)*N0 + sin(tw)*B0;
+  vec3 Hd = cross(T, Wd);
+  float hw = (27.0 + 7.0*sin(TAU*1.7*s - 0.8*t + 0.7))*(1.0 + 1.3*ends);
+  float hy = hash11(sa.y*743.9 + sa.x*151.3);
+  float lat = 1.5*sa.y + 0.5*hy - 1.0;                              // flat dense core, edges thinning to nothing
+  float th = mix(3.2, 30.0, ends)*tri2(sa.z, sb.x);                 // a thin sheet in the S, a loose cloud at the ends
+  soft = 1.0 + 1.2*ends;
+  return c + Wd*(lat*hw) + Hd*th;
+}
+
+// =============================== ACT 2 — dragon ===============================
+vec3 dragonSpine(float s, float t){
+  float ph = TAU*1.35*s + 1.25*t;                                   // the wave runs head -> tail
+  float amp = mix(52.0, 18.0, s*s);
+  float hk = max(s - 0.80, 0.0)/0.20; hk *= hk;                     // the neck arches over so the head reads in profile
+  return vec3(amp*sin(ph) + 46.0*hk - 20.0, 55.0 + 310.0*s - 30.0*hk, 34.0*cos(ph + 0.6)*(1.0 - 0.45*s));
+}
+const float HS = 1.15;                                              // head scale
+void dragonFrame(float s, float t, out vec3 O, out vec3 T, out vec3 N, out vec3 B){
+  O = dragonSpine(s, t);
+  T = normalize(dragonSpine(s + 0.006, t) - dragonSpine(s - 0.006, t));
+  N = normalize(vec3(-T.y, T.x, 0.0) + vec3(1e-5, 0.0, 0.0));       // dorsal side, kept in the picture plane
+  B = cross(T, N);
+}
+float dragonTaper(float s){ return pow(sstep(0.0, 0.34, s), 0.75)*(1.0 - 0.22*sstep(0.78, 0.98, s)); }
+float dragonRad(float s, float t){
+  float wave = 1.0 + 0.24*cos(TAU*4.0*s + 3.1*t);                   // density wave running down the body: narrow where the birds bunch
+  return (2.6 + 14.8*dragonTaper(s))*wave;
+}
+vec2 rot2(vec2 d, float a){ float c = cos(a), s = sin(a); return vec2(d.x*c - d.y*s, d.x*s + d.y*c); }
+
+// One spine frame per bird: first pick the part and where its frame sits on the spine, then build the
+// offset in that frame (x along the spine, y dorsal, z toward the viewer).
+vec3 dragonPos(vec3 sa, vec4 sb, float t, out float soft){
+  float u = sa.x, v = sa.y, w = sa.z, q = sb.x;
+  vec3 h = hash31(dot(sa, vec3(113.1, 271.9, 419.2)) + q*57.31);
+  float sF = 1.0, cell = 0.0, eta = 0.0, hc = 0.0, j = 0.0;
+  if (q < 0.60) {
+    sF = 0.985*pow(u, 0.70);
+    sF += 0.022*sin(TAU*4.0*sF + 3.1*t);                             // compression wave: density swings between 0.64x and 2.2x
+  } else if (q < 0.66) {
+    cell = floor((0.05 + 0.87*u)*46.0);
+    hc = hash11(cell*7.13 + 0.7);
+    eta = 1.0 - sqrt(1.0 - w);
+    sF = (cell + 0.5 + (v - 0.5)*(1.0 - eta)*0.95 - (0.30 + 0.45*hc)*eta)/46.0;
+  } else if (q < 0.74) {
+    j = floor(u*4.0);
+    sF = j < 1.5 ? 0.72 : 0.38;
+  } else if (q >= 0.975) sF = 0.012;
+  else if (q >= 0.93) sF = 0.985;
+  vec3 O, T, N, B;
+  dragonFrame(sF, t, O, T, N, B);
+  float rad = dragonRad(sF, t);
+  vec3 l;
+  if (q < 0.60) {
+    // ---- body: tapered tube
+    float a = TAU*v;
+    float r = rad*softR(w);
+    l = vec3(0.0, r*cos(a), r*sin(a));
+    soft = 0.75;
+  } else if (q < 0.66) {
+    // ---- dorsal fins: a ridge of small swept-back spikes
+    float hgt = (2.5 + 6.0*dragonTaper(sF))*(0.65 + 0.70*hc);
+    l = vec3(0.0, rad*0.90 + hgt*eta, 1.6*tri2(h.x, h.y));
+    soft = 0.5;
+  } else if (q < 0.74) {
+    // ---- four legs with three claws each
+    float uu = fract(u*4.0);
+    float sg = mod(j, 2.0) < 0.5 ? 1.0 : -1.0;
+    float swing = 0.22*sin(1.25*t + j*1.7) + sg*0.20;
+    vec2 hip = vec2(0.0, -rad*0.55);
+    vec2 d1 = rot2(normalize(vec2(-0.55, -0.85)), swing);
+    vec2 d2 = rot2(normalize(vec2(0.86, -0.50)), swing*0.6);
+    vec2 knee = hip + d1*21.0;
+    vec2 ankle = knee + d2*18.0;
+    vec2 p2; float th;
+    if (uu < 0.42) { float x = uu/0.42; p2 = hip + d1*(21.0*x); th = mix(4.4, 3.1, x); }
+    else if (uu < 0.74) { float x = (uu - 0.42)/0.32; p2 = knee + d2*(18.0*x); th = mix(3.0, 2.1, x); }
+    else {
+      float x = (uu - 0.74)/0.26;
+      float ci = floor(w*3.0) - 1.0;
+      p2 = ankle + rot2(d2, ci*0.55 - 0.25*x)*(10.0*x); th = mix(1.5, 0.45, x);
+    }
+    l = vec3(p2.x, p2.y + tri2(v, h.x)*th, sg*rad*0.45 + tri2(h.y, h.z)*th);
+    soft = 0.4;
+  } else if (q < 0.88) {
+    // ---- head: skull + upper jaw, lower jaw, beard
+    float qq = (q - 0.74)/0.14;
+    vec2 p2; float bz;
+    float J = 0.36 + 0.11*sin(1.6*t);                               // the jaw opens and closes
+    float cj = cos(J), sj = sin(J);
+    if (qq < 0.60) {
+      float xi = pow(u, 1.30);
+      float top = 16.0*(1.0 - 0.62*xi) + 5.5*gau((xi - 0.30)/0.10) + 3.0*gau((xi - 0.95)/0.05);
+      float bot = mix(-14.0, -1.5, sstep(0.16, 0.30, xi));
+      p2 = vec2(-9.0 + 68.0*xi, mix(bot, top, v));
+      // eye: a slanted almond socket. Birds inside are pushed out to its rim, and the skull is pressed thin
+      // around it, so the sunset shows through from the camera's oblique angle (a hole in a thick skull would close).
+      vec2 e = rot2(p2 - vec2(20.5, 6.6), 0.30)*vec2(0.60, 1.0);
+      float el = length(e);
+      if (el < 3.5) p2 = vec2(20.5, 6.6) + rot2(e/max(el, 1e-3)*3.5*vec2(1.0/0.60, 1.0), -0.30);
+      bz = tri2(w, h.x)*min(10.0*(1.0 - 0.5*xi), 1.3*max(el - 3.5, 0.0));
+    } else if (qq < 0.86) {
+      float xi = pow(u, 1.2);
+      vec2 lj = vec2(46.0*xi, -(7.5 - 5.0*xi)*v);
+      p2 = vec2(4.0, -3.5) + vec2(lj.x*cj + lj.y*sj, -lj.x*sj + lj.y*cj);
+      bz = tri2(w, h.x)*8.0*(1.0 - 0.5*xi);
+    } else {
+      float k = (floor(v*5.0) + 0.5)/5.0;
+      float xr = 0.20 + 0.55*k;
+      vec2 lj = vec2(46.0*xr, -(7.5 - 5.0*xr));
+      vec2 root = vec2(4.0, -3.5) + vec2(lj.x*cj + lj.y*sj, -lj.x*sj + lj.y*cj);
+      float len = 11.0 + 9.0*hash11(k*91.7);
+      p2 = root + vec2(-0.62, -0.78)*(len*u) + vec2(0.78, -0.62)*(1.6*sin(7.0*u - 4.0*t + k*9.0)*u)
+         + vec2(tri2(w, h.y), tri2(h.x, h.z))*1.3*(1.0 - 0.7*u);
+      bz = tri2(h.y, h.z)*4.0;
+    }
+    l = HS*vec3(p2, bz);
+    soft = 0.25;
+  } else if (q < 0.905) {
+    // ---- two antler horns, each with one tine
+    float jj = (q - 0.88)/0.025 < 0.5 ? 0.0 : 1.0;
+    vec2 dh = rot2(normalize(vec2(-0.80, 0.60)), jj*0.24);
+    vec2 p2; float th;
+    if (v < 0.72) { p2 = vec2(2.0, 13.0) + dh*(52.0*u) + vec2(0.0, 8.0*u*u); th = 2.7*(1.0 - 0.72*u); }
+    else { p2 = vec2(2.0, 13.0) + dh*21.84 + vec2(0.0, 1.41) + rot2(dh, -0.95)*(19.0*u); th = 1.9*(1.0 - 0.75*u); }
+    l = HS*vec3(p2.x, p2.y + tri2(w, h.x)*th, jj*10.0 - 5.0 + tri2(h.y, h.z)*th);
+    soft = 0.35;
+  } else if (q < 0.93) {
+    // ---- whiskers: two long tendrils from the snout, trailing in the wind
+    float sg = (q - 0.905)/0.025 < 0.5 ? 1.0 : -1.0;
+    float x = u;
+    float th = 1.5*(1.0 - 0.6*x);
+    l = HS*vec3(53.0 + 36.0*x - 66.0*x*x,
+                2.0 + sg*(11.0*x + 27.0*x*x) + 4.5*x*sin(9.0*x - 3.5*t + sg) + tri2(w, h.x)*th,
+                sg*9.0*x + tri2(h.y, h.z)*th);
+    soft = 0.35;
+  } else if (q < 0.975) {
+    // ---- mane streaming back from the skull
+    float k = floor(v*14.0);
+    float al = TAU*(k + 0.5)/14.0 + 0.3*tri2(h.x, h.y);
+    float len = 18.0 + 18.0*hash11(k*37.3 + 1.7);
+    float ar = -10.0 + 14.0*hash11(k*17.9 + 5.1);
+    float x = u;
+    float rho = 11.5 + 9.0*pow(x, 0.7) + 2.6*sin(8.0*x - 4.0*t + k*2.1)*x;
+    float jt = 2.4*(1.0 - 0.8*x);
+    l = HS*vec3(ar + 4.0 - len*x, cos(al)*rho + tri2(w, h.z)*jt, sin(al)*rho + tri2(h.y, h.z)*jt);
+    soft = 0.45;
+  } else {
+    // ---- tail tuft: a flame of fine strands
+    float k = floor(v*11.0);
+    float be = (k + 0.5)/11.0 - 0.5;
+    float len = (30.0 + 26.0*hash11(k*23.7 + 2.9))*(1.0 - abs(be));
+    float x = u*u*(3.0 - 2.0*u)*0.5 + 0.5*u;
+    vec2 dd = rot2(vec2(-1.0, 0.0), be*(0.4 + 0.6*x) + 0.45*sin(5.0*x - 3.0*t + k*1.3)*x);
+    float jt = 2.2*(1.0 - 0.85*x);
+    l = vec3(dd*(len*x) + vec2(0.0, tri2(w, h.x)*jt), tri2(h.y, h.z)*jt);
+    soft = 0.7;
+  }
+  return O + T*l.x + N*l.y + B*l.z;
+}
+
+// =============================== ACT 3 — vertical vortex torus ===============================
+const vec3 TOR_C  = vec3(0.0, 215.0, 0.0);
+const vec3 TOR_A  = vec3(0.0, 0.788, -0.616);    // vortex axis, leaning toward the sunset
+const vec3 TOR_E1 = vec3(1.0, 0.0, 0.0);
+const vec3 TOR_E2 = vec3(0.0, 0.616, 0.788);
+vec3 torusPos(vec3 sa, vec4 sb, float t, out float soft){
+  float u = sa.x, v = sa.y, w = sa.z, q = sb.x;
+  vec3 h = hash31(u*517.3 + v*283.1 + w*97.7);
+  float rr;
+  if (q < 0.86) rr = 0.93 + 0.085*tri2(w, h.x);      // thin swirling wall
+  else if (q < 0.93) rr = 0.92*sqrt(w);              // haze inside the tube
+  else rr = 1.0 + 0.55*w*w;                          // outer skirt
+  float ph = TAU*v + 0.12*t;                         // slow roll over the wall;
+  float ps = ph + 0.55*sin(ph + 0.75);               // birds linger on the upper inner (funnel) wall and hurry round the outside
+  // six spiral streams, each winding 3/4 of a turn around the axis on its way over the top and down the funnel;
+  // the whole pattern turns about the axis, so every bird circles inside its own stream.
+  // Streams are tight on the upper half (seen from below: one clean set of spiral arms) and dissolve on the
+  // lower half, which sweeps past the camera as loose single birds — otherwise the two halves would cross.
+  float lane = floor(u*6.0);
+  float xl = fract(u*6.0);
+  float tight = sstep(-0.35, 0.45, sin(ps));
+  float off = h.y < 0.88 ? 0.5 + mix(1.0, 0.15, tight)*tri2(xl, h.z) : xl;   // 88 % ride a stream, the rest drift between
+  float th = TAU*(lane + off)/6.0 + 1.5*ps + 0.45*t + 0.08*sin(2.0*ph + 0.7*t);
+  rr *= 1.0 + 0.05*sin(2.0*th + ps - 1.3*t);
+  float R = 92.0 + 6.0*sin(0.5*t) - 20.0*rr*sin(ps); // funnel: narrower toward the top
+  vec3 rad = cos(th)*TOR_E1 + sin(th)*TOR_E2;
+  soft = 0.9;
+  return TOR_C + rad*(R + 44.0*rr*cos(ps)) + TOR_A*(128.0*rr*sin(ps));
+}
+
+// =============================== ACT 4 — giant bird, then scatter ===============================
+void gbBasis(float t, out vec3 F, out vec3 R, out vec3 Nn){
+  const vec3 Us = vec3(0.0, 0.933, 0.360);
+  const vec3 Rs = vec3(1.0, 0.0, 0.0);
+  const vec3 Ds = vec3(0.0, -0.360, 0.933);          // toward the camera
+  float ph = uBirdK.x + 0.05*sin(0.42*t + 0.3);
+  vec3 F0 = cos(ph)*Us - sin(ph)*Rs;
+  vec3 R0 = cos(ph)*Rs + sin(ph)*Us;
+  float pit = 0.16 + 0.05*sin(0.5*t);
+  F = cos(pit)*F0 + sin(pit)*Ds;
+  vec3 N1 = cos(pit)*Ds - sin(pit)*F0;
+  float rl = 0.10*sin(0.37*t + 1.0);
+  R = cos(rl)*R0 + sin(rl)*N1;
+  Nn = cos(rl)*N1 - sin(rl)*R0;
+}
+vec3 gbirdPos(vec3 sa, vec4 sb, float t, out float soft){
+  float u = sa.x, v = sa.y, w = sa.z, q = sb.x;
+  vec3 h = hash31(dot(sa, vec3(157.3, 289.1, 431.7)) + q*71.3);
+  vec3 pl;                                           // planform: x lateral, y forward, z normal
+  if (q < 0.60) {
+    // ---- wings with slotted primaries
+    float side = u < 0.5 ? -1.0 : 1.0;
+    float uu = fract(u*2.0);
+    float xi = 1.0 - pow(1.0 - uu, 0.72);
+    float slot = sstep(0.66, 0.98, xi);
+    float c0 = pow(v, 1.45);                                        // denser toward the leading edge
+    float fi = floor(c0*5.0), ff = fract(c0*5.0);
+    float cs = (fi + 0.5 + (ff - 0.5)*mix(1.0, 0.56, slot))/5.0;
+    float xs = xi*(1.0 - 0.07*abs(fi - 1.3)*slot);
+    // secondaries: toward the trailing edge the feathers separate, so the sunset shows through the slits
+    float fc = floor(xs*13.0), fr = fract(xs*13.0);
+    xs = mix((fc + 0.5 + (fr - 0.5)*mix(1.0, 0.50, sstep(0.30, 1.0, cs)))/13.0, xs, slot);
+    float le = mix(20.0, 46.0, sstep(0.0, 0.40, xs)) - 96.0*pow(max(xs - 0.40, 0.0)/0.60, 1.7);
+    float te = -32.0 + 7.0*sin(PI*xs) - 34.0*xs*xs + 3.0*abs(sin(PI*9.0*xs))*(1.0 - slot);
+    float Y = mix(le, te, cs);
+    float g = 0.16 + 0.40*sin(1.30*t - 1.1*xs + 0.6)*pow(xs, 1.15);   // slow wing beat, tip lags
+    float sp = 150.0*xs;
+    pl = vec3(side*(15.0 + sp*cos(g)), Y, sp*sin(g) + 3.5*tri2(w, h.x));
+    // a fifth of the wing birds hang around the wing as a loose aura instead of sitting in the plane
+    if (h.y < 0.20) pl += (h.zxy*2.0 - 1.0)*(7.0 + 30.0*h.x*h.x*h.x);
+    soft = 0.6;
+  } else if (q < 0.80) {
+    float yy = mix(-60.0, 54.0, u);
+    float e = (yy + 3.0)/58.0;
+    float hw = 19.0*sqrt(max(1.0 - e*e, 0.0)) + 2.5;
+    float a = TAU*v; float r = sqrt(w);
+    pl = vec3(hw*r*cos(a), yy, 0.55*hw*r*sin(a));
+    soft = 0.5;
+  } else if (q < 0.86) {
+    float qq = (q - 0.80)/0.06;
+    if (qq < 0.72) { float r = 14.5*sqrt(w); float a = TAU*v; pl = vec3(r*cos(a), 61.0 + r*sin(a), 4.0*tri2(u, h.x)); }
+    else { float xi = 1.0 - sqrt(1.0 - u); pl = vec3((2.0*v - 1.0)*6.5*(1.0 - xi), 71.0 + 27.0*xi, 2.0*tri2(w, h.x)); }
+    soft = 0.4;
+  } else {
+    float ang = (2.0*v - 1.0)*0.42;
+    float ff = fract(v*7.0);
+    float k = 2.0*ff - 1.0;
+    float len = 82.0*(0.90 + 0.10*cos(ang*3.2))*(1.0 - 0.08*k*k);
+    float rr = pow(u, 0.60);
+    pl = vec3(sin(ang)*len*rr, -42.0 - cos(ang)*len*rr, 3.0*tri2(w, h.x));
+    soft = 0.6;
+  }
+  vec3 F, R, Nn;
+  gbBasis(t, F, R, Nn);
+  pl *= uBirdK.y;
+  vec3 p = vec3(uBirdK.z, uBirdK.w, 0.0) + R*pl.x + F*pl.y + Nn*pl.z;
+  // ---- scatter into the dusk: the silhouette erodes from the wing tips and tail inward. A released bird stops
+  //      gliding with the formation (so it falls behind it), takes a heading of its own and is caught by the
+  //      flow field — the giant bird sheds itself as streamers instead of swelling.
+  vec3 out2 = (R*pl.x + F*pl.y)/(165.0*uBirdK.y);
+  float rel = sat(length(out2));
+  float t0 = 54.0 + 4.0*pow(1.0 - rel, 0.8) + 0.6*h.y;
+  float tau = max(t - t0, 0.0);
+  float go = tau*tau/(tau + 0.8);
+  vec3 own = normalize((h.zxy - 0.5)*2.0 + out2*0.6 + vec3(0.0, 0.35, -0.50));
+  p += own*((10.0 + 34.0*h.z*h.z)*go) - uGlide*(uDriftV.y*(0.55 + 0.60*h.x)*go);
+  soft = mix(soft, 2.0, sat(tau*0.45));               // released birds are taken by the flow field
+  return p;
+}
+
+// =============================== morph chain ===============================
+// Each form is evaluated at most once; a bird carries blend weights (staggered along the flock) between
+// consecutive forms, so a transition sweeps through the flock instead of switching it.
+vec3 flockLocal(vec3 sa, vec4 sb, float t, out float soft){
+  float stag = 0.62*sa.x + 0.38*hash11(sa.y*631.7 + sa.z*197.3);
+  float w1 = smoother((t - 13.0 - 1.3*stag)/2.7);                   // ribbon -> dragon   (13.0 .. 17.0)
+  float w2 = smoother((t - 28.0 - 1.4*stag)/2.8);                   // dragon -> vortex   (28.0 .. 32.2)
+  float w3 = smoother((t - 43.0 - 1.5*stag)/2.9);                   // vortex -> bird     (43.0 .. 47.4)
+  float kR = 1.0 - w1, kD = w1*(1.0 - w2), kT = w2*(1.0 - w3), kB = w3;
+  vec3 p = vec3(0.0);
+  float s = 0.0;
+  soft = 0.0;
+  if (kR > 0.0) { p += kR*ribbonPos(sa, sb, t, s); soft += kR*s; }
+  if (kD > 0.0) { p += kD*dragonPos(sa, sb, t, s); soft += kD*s; }
+  if (kT > 0.0) { p += kT*torusPos(sa, sb, t, s);  soft += kT*s; }
+  if (kB > 0.0) { p += kB*gbirdPos(sa, sb, t, s);  soft += kB*s; }
+  float arc = sin(PI*w1) + sin(PI*w2) + sin(PI*w3);                 // loosen and bow outward mid-transition
+  soft += 0.6*arc;
+  return p + (hash31(sa.x*811.3 + sa.y*197.9 + sa.z*433.1) - 0.5)*(52.0*arc);
+}
+
+// =============================== shared flow field ===============================
+vec3 flowWarp(vec3 p, float t, float amp){
+  vec3 q = p;
+  q += amp*9.0*sin(p.yzx*0.021 + vec3(0.0, 2.1, 4.2) + t*vec3(0.31, 0.27, 0.35));
+  q += amp*5.0*sin(q.zxy*0.047 + vec3(1.3, 3.7, 0.4) - t*vec3(0.43, 0.52, 0.38));
+  q += amp*2.2*sin(q.yzx*0.110 + vec3(5.1, 0.7, 2.9) + t*vec3(0.90, 0.70, 0.80));
+  return q;
+}
+float actGain(float t){
+  return 1.0 - 0.45*sstep(13.0, 17.0, t) + 0.25*sstep(28.0, 32.0, t) - 0.35*sstep(43.0, 47.0, t) + 0.5*sstep(54.5, 59.0, t);
+}
+vec3 flockWorld(vec3 sa, vec4 sb, float t){
+  float soft;
+  vec3 p = flockLocal(sa, sb, t, soft) + worldDrift(t);
+  // feathered edges: every bird sits a little off its slot, a few sit far off (heavy tail)
+  vec3 hj = hash31(sa.z*953.7 + sa.x*227.3 + sb.x*61.1);
+  float tail = hj.x*hj.x; tail *= tail; tail *= tail*hj.x;
+  p += (hj.yzx*2.0 - 1.0)*(min(soft, 1.0)*(1.1 + 24.0*tail));
+  // fringe birds loop around their home position, deepest along the view axis
+  vec3 hw = hash31(sa.x*733.1 + sa.y*311.7 + sa.z*91.3);
+  vec3 om = 0.22 + 0.50*hw;
+  p += (sb.z*uLoose)*sin(om*t + TAU*hw.yzx)*vec3(0.70, 0.55, 1.50);
+  return flowWarp(p, t, soft*actGain(t));
+}
+
+// =============================== per-bird state ===============================
+float birdSpan(vec3 sa){ return uSpan*(0.85 + 0.30*hash11(sa.y*419.7 + sa.z*263.3)); }
+float wingAngle(vec2 flap){ return 0.22 + 0.95*flap.y*sin(flap.x); }
+
+// P: position, F/R/U: heading frame (tangent of the flow, banked into turns), flap: (phase, amplitude)
+// Up to three time samples of the flow: position, + velocity (heading), + acceleration (banking).
+// lod = (px below which no heading is visible, px below which banking is not visible): a bird whose projected
+// wingspan is smaller than that skips the samples nobody could see. Layer 1 passes negative values (always 3).
+// The loop bound is a uniform (always 3) so the flock functions are compiled once, not three times.
+void birdState(vec3 sa, vec4 sb, float t, vec2 lod, out vec3 P, out vec3 F, out vec3 R, out vec3 U, out vec2 flap){
+  const float d = 1.0/48.0;
+  vec3 p0 = vec3(0.0), p1 = vec3(0.0), p2 = vec3(0.0);
+  int n = 3;
+  float S = 1e3;
+  for (int i = 0; i < uSamples; i++) {
+    if (i >= n) break;
+    vec3 q = flockWorld(sa, sb, t + (i == 0 ? 0.0 : (i == 1 ? d : -d)));
+    if (i == 0) {
+      p0 = q; p1 = q; p2 = q;
+      S = birdSpan(sa)*uFocalPx/max(-(viewMatrix*vec4(q, 1.0)).z, 1e-3);
+      n = S < lod.x ? 1 : (S < lod.y ? 2 : 3);
+    } else if (i == 1) p1 = q;
+    else p2 = q;
+  }
+  vec3 vel, acc;
+  if (n == 3) { vel = (p1 - p2)/(2.0*d); acc = (p1 - 2.0*p0 + p2)/(d*d)*sstep(lod.y, lod.y + 2.0, S); }
+  else { vel = (p1 - p0)/d; acc = vec3(0.0); }
+  float sp = length(vel);
+  F = sp > 1e-4 ? vel/sp : vec3(0.0, 0.0, -1.0);
+  vec3 lat = acc - F*dot(acc, F);
+  vec3 up0 = vec3(0.0, 38.0, 0.0) + 0.9*lat;
+  vec3 rr = cross(F, up0);
+  float rl = length(rr);
+  R = rl > 1e-4 ? rr/rl : vec3(1.0, 0.0, 0.0);
+  U = cross(R, F);
+  P = p0;
+  float hf = hash11(sa.x*377.3 + sa.z*811.9);
+  float glide = sstep(0.55, 0.90, sin(0.7*t + TAU*hf*3.0));
+  flap = vec2(mod(TAU*(sb.w + (2.7 + 1.5*hf)*t), TAU), 1.0 - 0.85*glide);
+}
+`;
+
+// =====================================================================================
+//  Layer 1 — instanced 2-triangle birds
+// =====================================================================================
+const L1_VERT = /* glsl */`
+${FLOCK_GLSL}
+attribute vec3 aSeedA;
+attribute vec4 aSeedB;
+uniform float uAlpha;
+uniform float uMinMeshPx;
+varying vec2 vShade;   // alpha, haze
+void main(){
+  vec3 P, F, R, U; vec2 flap;
+  birdState(aSeedA, aSeedB, uT, vec2(-10.0), P, F, R, U, flap);   // mesh birds always carry heading and banking
+  float wa = wingAngle(flap);
+  vec4 mv = viewMatrix*vec4(P, 1.0);
+  float depth = max(-mv.z, 1e-3);
+  float dist = length(mv.xyz);
+  float span = birdSpan(aSeedA);
+  float S = span*uFocalPx/depth;                       // projected wingspan in px
+  float grow = max(1.0, uMinMeshPx/S);                 // sub-pixel birds keep a minimum footprint...
+  vec3 local = F*position.y + R*(cos(wa)*position.x) + U*(sin(wa)*abs(position.x));
+  gl_Position = projectionMatrix*viewMatrix*vec4(P + local*(span*grow), 1.0);
+  float a = uAlpha/(grow*grow);                        // ...and pay for it in alpha (area is conserved)
+  a *= sstep(6.0, 34.0, dist);                         // birds brushing past the lens fade out
+  vShade = vec2(a, 1.0 - exp(-dist/2600.0));
+}
+`;
+const L1_FRAG = /* glsl */`
+uniform vec3 uBirdCol;
+uniform vec3 uHazeCol;
+uniform vec3 uTint;
+varying vec2 vShade;
+void main(){
+  gl_FragColor = vec4(mix(uBirdCol, uHazeCol, vShade.y) + uTint, vShade.x);
+}
+`;
+
+// =====================================================================================
+//  Layer 2 — points: V silhouette -> grain -> smoke
+// =====================================================================================
+const L2_VERT = /* glsl */`
+${FLOCK_GLSL}
+attribute vec4 aSeedB;
+uniform float uAlpha;
+uniform float uPointScale;   // 1; a profiling knob (0 -> 1 px points: vertex cost without fill)
+varying vec4 vHead;   // screen-space heading angle, foreshortening, flap phase, flap amplitude
+varying vec4 vRN;     // view-space right.xy, up.xy of the bird frame
+varying vec4 vCam;    // camera distance, projected span (px), sprite size (px), alpha
+void main(){
+  vec3 P, F, R, U; vec2 flap;
+  // below 1.2 px a bird is a round smoke dot (no heading needed); below 6 px a dash or a V too small to show
+  // its roll (heading, no banking). 6 px sits above every bird of the three front views on purpose: GPUs shade
+  // vertices in SIMD batches, so a skipped sample only saves time when the whole batch skips it.
+  birdState(position, aSeedB, uT, vec2(1.2, 6.0), P, F, R, U, flap);
+  vec4 mv = viewMatrix*vec4(P, 1.0);
+  float depth = max(-mv.z, 1e-3);
+  float dist = length(mv.xyz);
+  float S = birdSpan(position)*uFocalPx/depth;
+  mat3 V = mat3(viewMatrix);
+  vec3 fv = V*F, rv = V*R, uv_ = V*U;
+  vHead = vec4(atan(fv.y, fv.x + 1e-6), length(fv.xy), flap.x, flap.y);
+  vRN = vec4(rv.xy, uv_.xy);
+  // tight sprite bound from the projected nose and wing tips
+  float wa = wingAngle(flap);
+  vec2 back = -fv.xy*0.18;
+  vec2 tr = ( rv.xy*cos(wa) + uv_.xy*sin(wa))*0.5 + back;
+  vec2 tl = (-rv.xy*cos(wa) + uv_.xy*sin(wa))*0.5 + back;
+  vec2 ex = max(max(abs(tr), abs(tl)), abs(fv.xy)*0.28);
+  float r = max(0.23*S, 0.62);
+  float size = max(2.0*max(ex.x, ex.y)*S + 2.6, 2.0*r + 1.6);
+  gl_PointSize = size*uPointScale;
+  gl_Position = projectionMatrix*mv;
+  vCam = vec4(dist, S, size, uAlpha*sstep(6.0, 34.0, dist));
+}
+`;
+const L2_FRAG = /* glsl */`
+uniform vec3 uBirdCol;
+uniform vec3 uHazeCol;
+uniform vec3 uTint;
+varying vec4 vHead;
+varying vec4 vRN;
+varying vec4 vCam;
+float sdTri(vec2 p, vec2 a, vec2 b, vec2 c){
+  vec2 e0 = b - a, e1 = c - b, e2 = a - c;
+  vec2 v0 = p - a, v1 = p - b, v2 = p - c;
+  vec2 q0 = v0 - e0*clamp(dot(v0, e0)/(dot(e0, e0) + 1e-6), 0.0, 1.0);
+  vec2 q1 = v1 - e1*clamp(dot(v1, e1)/(dot(e1, e1) + 1e-6), 0.0, 1.0);
+  vec2 q2 = v2 - e2*clamp(dot(v2, e2)/(dot(e2, e2) + 1e-6), 0.0, 1.0);
+  float s = sign(e0.x*e2.y - e0.y*e2.x);
+  vec2 d = min(min(vec2(dot(q0, q0), s*(v0.x*e0.y - v0.y*e0.x)),
+                   vec2(dot(q1, q1), s*(v1.x*e1.y - v1.y*e1.x))),
+                   vec2(dot(q2, q2), s*(v2.x*e2.y - v2.y*e2.x)));
+  return -sqrt(d.x)*sign(d.y);
+}
+void main(){
+  float S = vCam.y;                                              // from camera distance: the LOD driver
+  vec2 p = (gl_PointCoord - 0.5)*vec2(vCam.z, -vCam.z);          // px, y up
+  float kV = smoothstep(3.5, 8.0, S);
+  float wa = 0.22 + 0.95*vHead.w*sin(vHead.z);
+  float cw = cos(wa), sw = sin(wa);
+  float a = 0.0;
+  if (kV < 1.0) {
+    // grain (mid): a soft dash along the wing axis — it turns with the heading, shortens with the wing beat and
+    // with foreshortening. smoke (far): the dash shrinks to a ~1.2 px dot; alpha carries the area it can no
+    // longer show, so a million sub-pixel birds add up to the right darkness.
+    float r = max(0.115*S, 0.60);
+    float wl = length(vRN.xy);
+    vec2 wd = vRN.xy/max(wl, 1e-4);
+    float hl = max(0.5*S*wl*abs(cw), r);
+    vec2 q = vec2(max(abs(dot(p, wd)) - (hl - r), 0.0), dot(p, vec2(-wd.y, wd.x)));
+    float g = 1.0 - smoothstep(r - 0.55, r + 0.55, length(q));
+    a += (1.0 - kV)*g*min(1.0, 0.166*S*S/(4.0*r*(hl - r) + 3.1416*r*r));
+  }
+  if (kV > 0.0) {
+    // near: the same two wing triangles as Layer 1, rebuilt from heading angle + flap phase
+    vec2 f2 = vHead.y*vec2(cos(vHead.x), sin(vHead.x));
+    vec2 nose = f2*(0.28*S), notch = -f2*(0.05*S), back = -f2*(0.18*S);
+    vec2 tr = ( vRN.xy*cw + vRN.zw*sw)*(0.5*S) + back;
+    vec2 tl = (-vRN.xy*cw + vRN.zw*sw)*(0.5*S) + back;
+    float sd = min(sdTri(p, nose, notch, tr), sdTri(p, nose, tl, notch));
+    a += kV*smoothstep(0.6, -0.6, sd);
+  }
+  a *= vCam.w;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(mix(uBirdCol, uHazeCol, 1.0 - exp(-vCam.x/2600.0)) + uTint, a);
+}
+`;
+
+// =====================================================================================
+//  Sky — magic hour gradient, thin lit cirrus, a very quiet far silhouette
+// =====================================================================================
+const SKY_VERT = /* glsl */`
+varying vec2 vNdc;
+void main(){ vNdc = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+const SKY_FRAG = /* glsl */`
+uniform float uT;
+uniform vec3 uCamR, uCamU, uCamF;
+uniform vec2 uTan;
+varying vec2 vNdc;
+float sat_(float x){ return clamp(x, 0.0, 1.0); }
+float h21(vec2 p){ vec3 p3 = fract(vec3(p.xyx)*0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y)*p3.z); }
+float h31(vec3 p){ p = fract(p*0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y)*p.z); }
+float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
+float fbm(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++){ s += a*vnoise(p); p = p*2.03 + vec2(17.1, 9.7); a *= 0.5; } return s; }
+float n1(float x){ float i = floor(x), f = fract(x); f = f*f*(3.0 - 2.0*f); return mix(h21(vec2(i, 7.3)), h21(vec2(i + 1.0, 7.3)), f); }
+vec3 grad(float el){   // el: elevation in degrees
+  vec3 c = vec3(0.960, 0.385, 0.090);                                   // horizon: deep orange
+  c = mix(c, vec3(0.995, 0.600, 0.215), smoothstep(-1.0, 4.5, el));
+  c = mix(c, vec3(0.940, 0.495, 0.350), smoothstep(3.0, 11.0, el));
+  c = mix(c, vec3(0.720, 0.370, 0.500), smoothstep(8.0, 20.0, el));
+  c = mix(c, vec3(0.430, 0.270, 0.570), smoothstep(16.0, 31.0, el));   // mid sky: violet
+  c = mix(c, vec3(0.215, 0.200, 0.500), smoothstep(27.0, 45.0, el));
+  c = mix(c, vec3(0.125, 0.155, 0.410), smoothstep(40.0, 63.0, el));
+  c = mix(c, vec3(0.068, 0.095, 0.300), smoothstep(58.0, 90.0, el));   // zenith: deep navy
+  return c;
+}
+void main(){
+  vec3 d = normalize(uCamF + uCamR*(vNdc.x*uTan.x) + uCamU*(vNdc.y*uTan.y));
+  float elr = asin(clamp(d.y, -1.0, 1.0));
+  float el = degrees(elr);
+  float dusk = smoothstep(44.0, 59.0, uT);
+  vec3 c = grad(el*(1.0 + 0.45*dusk));
+  // afterglow where the sun went down
+  vec3 sunDir = normalize(vec3(-0.22, -0.035, -1.0));
+  float ca = max(dot(d, sunDir), 0.0);
+  float ca2 = ca*ca, ca8 = ca2*ca2*ca2*ca2;
+  c += vec3(0.30, 0.15, 0.03)*ca8*(1.0 - 0.6*dusk);
+  c += vec3(0.22, 0.17, 0.08)*pow(ca, 90.0)*(1.0 - 0.7*dusk);
+  // thin cirrus, lit from below
+  if (d.y > 0.0) {
+    vec2 uv = d.xz/(d.y + 0.10);
+    float n = fbm(vec2(uv.x*0.55 + uT*0.006, uv.y*1.9) + 3.7);
+    float n2 = fbm(vec2(uv.x*1.3 - uT*0.004, uv.y*4.6) + 11.0);
+    float m = smoothstep(0.50, 0.80, n*0.7 + n2*0.4)*smoothstep(0.02, 0.16, d.y)*(1.0 - smoothstep(0.55, 0.90, d.y));
+    vec3 lit = mix(vec3(1.00, 0.57, 0.30), vec3(0.66, 0.38, 0.60), smoothstep(5.0, 32.0, el));
+    c = mix(c, lit, m*0.40*(1.0 - 0.5*dusk));
+  }
+  // dusk deepens toward the end
+  c = mix(c, c*vec3(0.50, 0.46, 0.66) + vec3(0.0, 0.0, 0.012), dusk*0.75);
+  // first stars
+  float sv = smoothstep(47.0, 58.0, uT)*smoothstep(0.22, 0.65, d.y);
+  if (sv > 0.0) {
+    vec3 q = d*190.0; vec3 id = floor(q); vec3 f = fract(q) - 0.5;
+    float hs = h31(id);
+    if (hs > 0.9962) c += vec3(0.80, 0.86, 1.0)*exp(-dot(f, f)*90.0)*sv*0.55*(hs - 0.9962)/0.0038;
+  }
+  // far silhouette at the very bottom: a hazy ridge and a darker tree line
+  float az = atan(d.x, -d.z);
+  float px = 0.0007;
+  float r1 = 0.019 + 0.013*n1(az*5.0 + 1.3) + 0.004*n1(az*23.0);
+  float r2 = 0.006 + 0.007*n1(az*11.0 + 4.0) + 0.0022*n1(az*140.0) + 0.0012*n1(az*420.0);
+  float dk = 1.0 - 0.45*dusk;
+  c = mix(c, vec3(0.235, 0.105, 0.135)*dk, (1.0 - smoothstep(r1 - px, r1 + px, elr))*0.88);
+  c = mix(c, vec3(0.050, 0.028, 0.052)*dk, 1.0 - smoothstep(r2 - px, r2 + px, elr));
+  // vignette, final fade into the dusk, dither
+  c *= mix(1.0, 0.80, pow(sat_(length(vNdc*vec2(0.62, 1.0))/1.15), 3.0));
+  c *= 1.0 - 0.82*smoothstep(57.8, 60.0, uT);
+  c += (h21(gl_FragCoord.xy + 0.5) - 0.5)/255.0;
+  gl_FragColor = vec4(c, 1.0);
+}
+`;
+
+// =====================================================================================
+//  Title card (drawn into the WebGL canvas so a frame grab contains it)
+// =====================================================================================
+const TITLE_VERT = /* glsl */`
+varying vec2 vUv;
+void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+const TITLE_FRAG = /* glsl */`
+uniform sampler2D uMap;
+uniform float uOpacity;
+varying vec2 vUv;
+void main(){ vec4 c = texture2D(uMap, vUv); gl_FragColor = vec4(c.rgb, c.a*uOpacity); }
+`;
+function makeTitleTexture() {
+  const c = document.createElement('canvas');
+  c.width = WIDTH; c.height = HEIGHT;
+  const g = c.getContext('2d');
+  const mincho = '"Yu Mincho", "YuMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", "Noto Serif JP", "MS PMincho", serif';
+  const sans = '"Segoe UI", "Helvetica Neue", "Hiragino Sans", "Yu Gothic", Arial, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  // 群舞 — 296 px on a 1080 px wide frame (= 274 px per 1000 px of width)
+  g.font = `600 296px ${mincho}`;
+  g.shadowColor = 'rgba(12, 6, 30, 0.62)';
+  g.shadowBlur = 42;
+  g.fillStyle = '#fff4e2';
+  for (let pass = 0; pass < 2; pass++) {
+    g.fillText('群', WIDTH / 2 - 176, 566);
+    g.fillText('舞', WIDTH / 2 + 176, 566);
+  }
+  g.shadowBlur = 14;
+  g.fillRect(WIDTH / 2 - 64, 628, 128, 2);
+  g.font = `500 31px ${sans}`;
+  const word = 'MURMURATION', track = 21;
+  let wsum = 0;
+  for (const ch of word) wsum += g.measureText(ch).width + track;
+  wsum -= track;
+  let x = WIDTH / 2 - wsum / 2;
+  g.textAlign = 'left';
+  for (const ch of word) { g.fillText(ch, x, 690); x += g.measureText(ch).width + track; }
+  const tex = new THREE.CanvasTexture(c);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+// =====================================================================================
+//  Scene
+// =====================================================================================
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({
+  canvas, antialias: ANTIALIAS, alpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
+});
+renderer.setPixelRatio(1);
+renderer.setSize(WIDTH, HEIGHT, false);
+renderer.setClearColor(0x04050c, 1);
+const gl = renderer.getContext();
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, WIDTH / HEIGHT, 1, 8000);
+
+// ---- giant bird pose constants (shared between JS camera/drift and GLSL)
+const GB_HEADING = 0.98;            // rad, measured from screen-up toward screen-left
+const GLIDE = (() => {
+  const Us = new THREE.Vector3(0, 0.933, 0.360), Rs = new THREE.Vector3(1, 0, 0);
+  return Us.multiplyScalar(Math.cos(GB_HEADING)).addScaledVector(Rs, -Math.sin(GB_HEADING)).normalize();
+})();
+const DRIFT_V = new THREE.Vector2(45.7, 30.0);   // dragon ascent = wave speed along the spine (ω·H/k); giant-bird glide
+
+const flockUniforms = {
+  uT: { value: 0 },
+  uFocalPx: { value: 1 },
+  uSpan: { value: 0.86 },
+  uLoose: { value: 60 },
+  uGlide: { value: GLIDE },
+  uDriftV: { value: DRIFT_V },
+  uBirdK: { value: new THREE.Vector4(GB_HEADING, 0.86, -30, 222) },
+  uSamples: { value: 3 },
+  uBirdCol: { value: new THREE.Vector3(0.030, 0.024, 0.050) },
+  uHazeCol: { value: new THREE.Vector3(0.200, 0.110, 0.150) },
+  uAlpha: { value: 0.64 },
+};
+
+// ---- sky
+const skyGeo = new THREE.BufferGeometry();
+skyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+const skyMat = new THREE.ShaderMaterial({
+  vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, depthTest: false, depthWrite: false,
+  uniforms: {
+    uT: flockUniforms.uT,
+    uCamR: { value: new THREE.Vector3() }, uCamU: { value: new THREE.Vector3() }, uCamF: { value: new THREE.Vector3() },
+    uTan: { value: new THREE.Vector2() },
+  },
+});
+const sky = new THREE.Mesh(skyGeo, skyMat);
+sky.frustumCulled = false; sky.renderOrder = 0;
+scene.add(sky);
+
+// ---- seeds: one PRNG stream, Layer 1 first, then Layer 2
+const rand = mulberry32(0x9E3779B1);
+function fillSeeds(n, seedA, seedB, fringeShare, fringeMin, fringeSpan) {
+  for (let i = 0; i < n; i++) {
+    seedA[i * 3] = rand(); seedA[i * 3 + 1] = rand(); seedA[i * 3 + 2] = rand();
+    seedB[i * 4] = rand();                         // part selector
+    seedB[i * 4 + 1] = rand();                     // spare
+    const f = rand(), g = rand();
+    seedB[i * 4 + 2] = f < fringeShare ? fringeMin + fringeSpan * g : 0;   // fringe (wander) weight
+    seedB[i * 4 + 3] = rand();                     // flap phase
+  }
+}
+
+// ---- Layer 1: InstancedBufferGeometry, one bird = two triangles (two wings)
+const l1Geo = new THREE.InstancedBufferGeometry();
+{
+  const nose = [0, 0.28, 0], notch = [0, -0.05, 0], tipR = [0.5, -0.18, 0], tipL = [-0.5, -0.18, 0];
+  // 4 shared vertices, 2 triangles: the vertex shader (three flow samples) runs 4 times per bird instead of 6
+  l1Geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([...nose, ...notch, ...tipR, ...tipL]), 3));
+  l1Geo.setIndex([0, 1, 2, 0, 3, 1]);
+  const a = new Float32Array(LAYER1_BIRDS * 3), b = new Float32Array(LAYER1_BIRDS * 4);
+  fillSeeds(LAYER1_BIRDS, a, b, 0.60, 0.20, 0.80);
+  l1Geo.setAttribute('aSeedA', new THREE.InstancedBufferAttribute(a, 3));
+  l1Geo.setAttribute('aSeedB', new THREE.InstancedBufferAttribute(b, 4));
+  l1Geo.instanceCount = l1Geo.getAttribute('aSeedA').count;
+}
+const l1Mat = new THREE.ShaderMaterial({
+  vertexShader: L1_VERT, fragmentShader: L1_FRAG,
+  transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: { ...flockUniforms, uMinMeshPx: { value: 2.4 }, uTint: { value: new THREE.Vector3(0, 0, 0) } },
+});
+const layer1 = new THREE.Mesh(l1Geo, l1Mat);
+layer1.frustumCulled = false; layer1.renderOrder = 2;
+
+// ---- Layer 2: THREE.Points
+const l2Geo = new THREE.BufferGeometry();
+{
+  const a = new Float32Array(LAYER2_BIRDS * 3), b = new Float32Array(LAYER2_BIRDS * 4);
+  fillSeeds(LAYER2_BIRDS, a, b, 0.05, 0.10, 0.50);
+  l2Geo.setAttribute('position', new THREE.BufferAttribute(a, 3));   // "position" carries the seed, not a location
+  l2Geo.setAttribute('aSeedB', new THREE.BufferAttribute(b, 4));
+}
+const l2Mat = new THREE.ShaderMaterial({
+  vertexShader: L2_VERT, fragmentShader: L2_FRAG,
+  transparent: true, depthTest: false, depthWrite: false,
+  uniforms: { ...flockUniforms, uPointScale: { value: 1 }, uTint: { value: new THREE.Vector3(0, 0, 0) } },
+});
+const layer2 = new THREE.Points(l2Geo, l2Mat);
+layer2.frustumCulled = false; layer2.renderOrder = 1;
+scene.add(layer2, layer1);
+
+// ---- title
+const titleMat = new THREE.ShaderMaterial({
+  vertexShader: TITLE_VERT, fragmentShader: TITLE_FRAG, transparent: true, depthTest: false, depthWrite: false,
+  uniforms: { uMap: { value: makeTitleTexture() }, uOpacity: { value: 1 } },
+});
+const title = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), titleMat);
+title.frustumCulled = false; title.renderOrder = 3;
+scene.add(title);
+
+// ---- measured draw counts (deltas of renderer.info around each layer's draw call)
+const drawn = { l1Triangles: 0, l2Points: 0 };
+let infoMark = 0;
+layer1.onBeforeRender = () => { infoMark = renderer.info.render.triangles; };
+layer1.onAfterRender = () => { drawn.l1Triangles = renderer.info.render.triangles - infoMark; };
+layer2.onBeforeRender = () => { infoMark = renderer.info.render.points; };
+layer2.onAfterRender = () => { drawn.l2Points = renderer.info.render.points - infoMark; };
+
+// =====================================================================================
+//  Camera — a pure function of t (JS mirror of worldDrift keeps it in the flock's frame)
+// =====================================================================================
+const sat = (x) => Math.min(1, Math.max(0, x));
+const smoother = (x) => { x = sat(x); return x * x * x * (x * (x * 6 - 15) + 10); };
+const issI = (a, b, t) => { const x = sat((t - a) / (b - a)); const x3 = x * x * x; return (b - a) * (x3 - 0.5 * x3 * x) + Math.max(t - b, 0); };
+function worldDrift(t, out) {
+  const up = DRIFT_V.x * (issI(14.0, 16.5, t) - issI(28.0, 31.0, t));
+  const gl_ = DRIFT_V.y * issI(45.5, 48.5, t);
+  return out.set(0, up, 0).addScaledVector(GLIDE, gl_);
+}
+const TOR_A = new THREE.Vector3(0, 0.788, -0.616);
+const _pA = new THREE.Vector3(), _tA = new THREE.Vector3(), _pT = new THREE.Vector3(), _tT = new THREE.Vector3();
+const _W = new THREE.Vector3(), _pos = new THREE.Vector3(), _tgt = new THREE.Vector3();
+const _r = new THREE.Vector3(), _u = new THREE.Vector3(), _f = new THREE.Vector3();
+function setCamera(t) {
+  // front view (acts 1, 2, 4): low camera, horizon near the bottom of the frame
+  _pA.set(20 * Math.sin(0.11 * t - 0.8), 25, 432 - 0.45 * t);
+  _tA.set(0, 196, 0);
+  // under the vortex (act 3): below the lower mouth, looking up along the axis
+  const k = t - 33.0;
+  _pT.set(6, 63, 119).addScaledVector(TOR_A, 1.7 * k);
+  _tT.copy(_pT).addScaledVector(TOR_A, 100).add(_r.set(5 * Math.sin(0.3 * t), 0, 0));
+  const wT = smoother((t - 28.3) / 5.0) - smoother((t - 42.6) / 5.0);
+  _pos.lerpVectors(_pA, _pT, wT);
+  _tgt.lerpVectors(_tA, _tT, wT);
+  worldDrift(t, _W);
+  _pos.add(_W); _tgt.add(_W);
+  camera.fov = 50 + 22 * wT;
+  camera.position.copy(_pos);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(_tgt);
+  camera.rotateZ(0.04 * (t - 30.0) * wT);          // slow roll while inside the vortex
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  flockUniforms.uFocalPx.value = (HEIGHT / 2) / tanV;
+  camera.matrixWorld.extractBasis(_r, _u, _f);
+  skyMat.uniforms.uCamR.value.copy(_r);
+  skyMat.uniforms.uCamU.value.copy(_u);
+  skyMat.uniforms.uCamF.value.copy(_f).negate();
+  skyMat.uniforms.uTan.value.set(tanV * camera.aspect, tanV);
+}
+
+// =====================================================================================
+//  Frame = f(t)
+// =====================================================================================
+function drawAt(t) {
+  flockUniforms.uT.value = t;
+  setCamera(t);
+  const ta = 1 - smoother((t - 2.8) / 1.6);
+  titleMat.uniforms.uOpacity.value = ta;
+  title.visible = ta > 0.001;
+  renderer.render(scene, camera);
+}
+
+let realtime = !CAPTURE;
+// Deterministic API: draws exactly the state at t = frameIndex / 24, independent of requestAnimationFrame.
+window.renderFrame = function (frameIndex) {
+  realtime = false;
+  drawAt(frameIndex / FPS);
+  return frameIndex / FPS;
+};
+
+// ---------- verification: bird counts read back from the buffers ----------
+function birdCounts() {
+  const g1 = layer1.geometry, g2 = layer2.geometry;
+  const trisPerBird = g1.index.count / 3;
+  const layer1Birds = Math.min(g1.instanceCount, g1.getAttribute('aSeedA').count, g1.getAttribute('aSeedB').count);
+  const layer2Birds = Math.min(g2.getAttribute('position').count, g2.getAttribute('aSeedB').count);
+  return {
+    layer1Birds, layer2Birds, total: layer1Birds + layer2Birds, trisPerBird,
+    drawnLayer1Birds: drawn.l1Triangles / trisPerBird, drawnLayer2Birds: drawn.l2Points,
+  };
+}
+function reportCounts() {
+  const c = birdCounts();
+  log(`Layer 1 (InstancedBufferGeometry, ${c.trisPerBird} triangles/bird): ${c.layer1Birds.toLocaleString('en-US')} birds — instanceCount/attribute count; drawn ${c.drawnLayer1Birds.toLocaleString('en-US')} (renderer.info triangles ÷ ${c.trisPerBird})`);
+  log(`Layer 2 (THREE.Points): ${c.layer2Birds.toLocaleString('en-US')} birds — vertex count of the seed buffer; drawn ${c.drawnLayer2Birds.toLocaleString('en-US')} (renderer.info points)`);
+  log(`total: ${c.total.toLocaleString('en-US')} birds`);
+  return c;
+}
+
+// ---------- verification: frame time ----------
+const _px = new Uint8Array(4);
+const gpuSync = () => gl.readPixels(WIDTH >> 1, HEIGHT >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, _px);   // blocks until the GPU has caught up
+function timedDraw(t) {
+  gpuSync();                       // drain frames still queued from before (realtime playback), so only this one is timed
+  const t0 = performance.now();
+  drawAt(t);
+  gl.finish();
+  gpuSync();                       // gl.finish alone does not wait in Chrome; a readback does
+  return performance.now() - t0;
+}
+function stats(a) {
+  if (!a.length) return null;
+  const s = [...a].sort((x, y) => x - y);
+  const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))];
+  const r2 = (x) => Math.round(x * 100) / 100;
+  return { n: s.length, mean: r2(s.reduce((x, y) => x + y, 0) / s.length), median: r2(q(0.5)), p95: r2(q(0.95)), max: r2(s[s.length - 1]) };
+}
+const ACTS = [
+  { name: 'act1  0–15s ribbon', a: 0, b: 15 },
+  { name: 'act2 15–30s dragon', a: 15, b: 30 },
+  { name: 'act3 30–45s vortex (camera inside the flock: largest sprites, most 3-sample birds)', a: 30, b: 45 },
+  { name: 'act4 45–60s giant bird / scatter', a: 45, b: 60 },
+];
+const fmt = (s) => s ? `mean ${s.mean} / median ${s.median} / p95 ${s.p95} / max ${s.max} ms (n=${s.n})` : 'n/a';
+// Offline benchmark over the deterministic timeline. step = every n-th frame of the 1440.
+window.runBenchmark = function ({ step = 4 } = {}) {
+  realtime = false;
+  timedDraw(0); timedDraw(37);                       // warm-up (shader compile, buffer upload)
+  const samples = [];
+  for (let f = 0; f < DURATION * FPS; f += step) samples.push({ t: f / FPS, ms: timedDraw(f / FPS) });
+  const out = { all: stats(samples.map((s) => s.ms)), acts: {} };
+  log(`frame time, GPU-synced (render + gl.finish + readPixels), ${WIDTH}x${HEIGHT}, antialias=${ANTIALIAS}`);
+  log(`  all 0–60s: ${fmt(out.all)}`);
+  for (const act of ACTS) {
+    const s = stats(samples.filter((x) => x.t >= act.a && x.t < act.b).map((x) => x.ms));
+    out.acts[act.name] = s;
+    log(`  ${act.name}: ${fmt(s)}`);
+  }
+  out.errors = errorCount;
+  log(`console errors: ${errorCount}`);
+  return out;
+};
+
+// ---------- start ----------
+const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+log(`three r${THREE.REVISION}, ${WIDTH}x${HEIGHT}, ${FPS} fps timeline, ${DURATION}s; GPU: ${dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'n/a'}`);
+{
+  const t0 = performance.now();
+  drawAt(CAPTURE ? 0 : Number(params.get('t') || 0));
+  gl.finish();
+  log(`first frame (incl. shader compile + ${((LAYER1_BIRDS * 7 + LAYER2_BIRDS * 7) * 4 / 1048576).toFixed(1)} MB seed upload): ${(performance.now() - t0).toFixed(0)} ms`);
+}
+reportCounts();
+log(`console errors: ${errorCount}`);
+
+// realtime preview: time-based (never frame-count based); per-act frame-time lines on the first pass
+{
+  const start = performance.now() - Number(params.get('t') || 0) * 1000;
+  const buckets = ACTS.map(() => []);
+  let frame = 0, reported = 0, lastT = 0, firstPass = true;
+  const tick = () => {
+    if (!realtime) return;
+    const t = ((performance.now() - start) / 1000) % DURATION;
+    if (t < lastT) { firstPass = false; }
+    lastT = t;
+    if (firstPass && frame++ % 6 === 0) buckets[Math.min(3, Math.floor(t / 15))].push(timedDraw(t));
+    else drawAt(t);
+    while (firstPass && reported < 3 && t >= ACTS[reported].b) { log(`realtime ${ACTS[reported].name}: ${fmt(stats(buckets[reported]))}`); reported++; }
+    if (!firstPass && reported < 4) {
+      for (; reported < 4; reported++) log(`realtime ${ACTS[reported].name}: ${fmt(stats(buckets[reported]))}`);
+      log(`console errors: ${errorCount}`);
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+window.murmuration = {
+  WIDTH, HEIGHT, FPS, DURATION, renderer, scene, camera, layer1, layer2, flockUniforms,
+  drawAt, birdCounts, reportCounts, timedDraw, errorCount: () => errorCount,
+  // review aid: tint one layer to see where the mesh birds and the point birds are
+  setTint(l1, l2) { l1Mat.uniforms.uTint.value.fromArray(l1 || [0, 0, 0]); l2Mat.uniforms.uTint.value.fromArray(l2 || [0, 0, 0]); },
+};
+window.__murmurationReady = true;
+</script>
+</body>
+</html>

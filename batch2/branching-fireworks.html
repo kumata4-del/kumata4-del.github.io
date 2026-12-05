@@ -1,0 +1,1192 @@
+<!doctype html>
+<!--
+================================================================================
+ 分岐過程の花火 — Branching Fireworks            (single file / three.js 0.187.0)
+================================================================================
+ ガルトン＝ワトソン分岐過程を 3D の花火として見せる。各粒子は 1 世代ごとに、子孫数分布 P(k)
+ （k = 0..3）から独立に子の数 k を抽選して分裂する。k = 0 ならその家系はそこで終わる。
+ 平均再生産数 m = Σ k P(k) が 1 を跨ぐと「必ず消える」から「正の確率で生き残って増え続ける」へ移る。
+
+ ■ 論理モデルと描画の分離（このページの中心）
+   ・論理モデル（Core.stepGen / runTrial）は Z_0, Z_1, … だけを進める。THREE にも DOM にも描画粒子にも
+     依存しない。個体数・絶滅判定（Z_n = 0）・累積統計・HUD の数字はすべてこの値。
+   ・Z_n ≤ 16384 なら個体ごとに k を抽選。それを超えると多項分布（二項分布の連鎖、BTRS 法）で一括更新
+     するので、Z_n が 10^10 でも 1 世代は O(1)。Z_n > 4×10^15 は倍精度で整数を持てないため正規近似に
+     切り替える。個体数に上限（クランプ）はかけない。世代依存の分布、延命バイアス、再点火は無い。
+   ・描画（Core.buildTrial）は論理の結果を受け取るだけで、論理へは何も返さない。Z_n が描画上限 K_draw
+     （既定 5000）以下なら全個体を描く（描画粒子 = 個体、親子関係もそのまま）。超えたら一様無作為に
+     K_draw 個へ間引き、HUD に「描画間引き中 1 / 比率」と論理個体数を併記する。間引き中の描画粒子の
+     k は論理側の内訳（子が 0,1,2,3 個だった個体数）から多変量超幾何で取るので、論理と矛盾しない。
+   ・乱数は sfc32。（seed, 試行番号, ストリーム）ごとに独立で、ストリーム 1 = 論理、2 = 描画（配置・
+     間引き）。Math.random() は不使用。K_draw や画面サイズを変えても Z_n は変わらない。
+   ・粒子の運動は時刻の閉形式（抗力で減速する噴き出し＋一定の上昇）で、頂点シェーダが毎フレーム評価
+     する。物理的な消滅で分岐が欠けることは起こり得ない（寿命も地面衝突も論理に関与しない）。
+
+ ■ 絵の読み方
+   ・光点 = いま生きている個体。軌跡 = その個体が飛んだ道。高さと色 = 世代（金 → 橙 → 紅 → 紫 → 青）。
+   ・生きた子孫へつながる道は残り火として光り続け、子孫が途絶えた枝は灰色に沈む。全滅すると全体が
+     沈む。分裂の瞬間の細かい火花と、子なしの粒子の赤い燃えかすは飾りで、個体ではない。
+   ・1 世代 = 0.8 秒。絶滅したら 2 秒、打ち切り世代 N_max に達したら 4 秒おいて、次の試行が
+     「試行 #n — 祖先 Z_0 個から」として新しく始まる。消えた家系が蘇ることはない。
+
+ ■ 理論値（HUD 左下）
+   ・絶滅確率 q：G(s) = Σ P(k) s^k の q = G(q) の [0,1] 内最小解。m ≤ 1（P(1) < 1）は解析的に 1、
+     P(1) = 1 は 0、m > 1 だけ [0,1) で二分法（不動点反復は使わない）。Z_0 個から始めれば q^{Z_0}。
+   ・q_N = G^(N)(0)^{Z_0}：N_max 世代までに絶滅する確率。実測の絶滅率が近づいていく先はこの値。
+   ・N_max は分布から自動：m ≥ 1 は q − q_N < 1e-4 となる最小の N（30〜60）、m < 1 は
+     P(Z_N > 0) < 1e-5 となる最小の N（50〜400）。既定の超臨界分布は 30、亜臨界 0.8 は 50、臨界は 60。
+   ・世代 n の期待個体数 Z_0 m^n。
+
+ ■ タイムライン（決定論）
+   セッション =（seed, 分布, Z_0, N_max, K_draw, genTime）。時刻 t ≥ 0 に対して
+   「何番目の試行の第何世代か」が一意に決まり、同じセッションなら絶滅／生存の結果列も、描画フレームも
+   完全に同じになる。既定：seed = 20261204、P = (0.27, 0.33, 0.28, 0.12)（m = 1.25、q ≈ 0.5756）。
+   分布などを手で変えると「対話ブランチ」（新しいセッションを試行 #1 から）に移り、リセットで既定の
+   タイムラインの t = 0 に戻る。代表時刻は TB.schedule() が返す（最初の絶滅、最初の生存など）。
+
+ ■ window.TB（別名 window.TB.BranchingFireworks）— すべて同期
+   TB.setParams(p)        セッションと表示の設定。省略したキーは現状維持。戻り値は getParams()。
+       p.seed     整数                         p.dist  [P0,P1,P2,P3]（合計 1 に正規化）か 'sub' | 'crit' | 'super'
+       p.z0       祖先の数 1..12               p.nMax  打ち切り世代（0 = 分布から自動）
+       p.kDraw    描画上限 16..16384           p.genTime 1 世代の秒数（既定 0.8）
+       p.size     [幅, 高さ, pixelRatio]（描画バッファを固定。null でウィンドウ追従に戻す）
+       p.title    true でタイトルカード        p.ui    HUD の表示（省略時はタイトルなら非表示）
+       p.camera   { az, el, zoom }（自動カメラへの上乗せ。省略時は時刻だけで決まる自動カメラ）
+   TB.getParams()         現在の設定と、その分布の m, q, q_N, regime。
+   TB.getState(t, p?)     純粋関数（描画に触れない）。p を渡すとそのセッションでの状態。返り値：
+       { t, trial, tau, gen, Z, Zs[], drawn, thinning, phase('run'|'extinct'|'survived'), extinct,
+         extinctGen, endGen, expected(= Z_0 m^n), trials, extinctCount, survivedCount, extinctRate,
+         survivalRate, sigma, zScore, m, q, qN, regime, nMax, z0, seed, dist, trialStart, trialEnd, … }
+       Z・extinct・trials などは論理モデルの真値。drawn は描画粒子数（Z と違えば thinning = true）。
+   TB.renderAt(t, p?)     rAF を止め、p を setParams と同じく適用して時刻 t を同期描画し、getState と同じ
+       状態を返す。p.title = true のときは t によらず固定のタイトル場面（既定 seed の超臨界で 30 世代
+       生き残った最初の試行、第 29 世代）＋タイトル文字。タイトル無しの t = 0 は祖先 Z_0 個だけ。
+   TB.frameHash()         直前に描いたフレーム全画素の FNV-1a と輝度の要約。
+   TB.schedule(p?)        最初の 12 試行の開始・終了・結果と、代表時刻（firstExtinct / firstSurvivor）。
+   TB.reset()             既定セッションの t = 0 に戻して再生（対話ブランチを解除）。
+   TB.start() / play() / pause() / seek(t)   タイトルを閉じて t = 0 から / 再生 / 停止 / 時刻移動。
+   TB.theory(dist, z0, nMax)  理論値。 TB.runTrials({ R, dist, nMax, … })  論理モデルだけで R 試行。
+   TB.verify({ R })       §5 の数値ゲートと、決定論 3 経路（初回 / リセット後 / 巻き戻し）の照合。
+   TB.verifyDeterminism(p?)  3 経路の照合だけ。p でセッションを変えられる（間引き中の場面の確認用）。
+   TB.liveState() / TB.info()  いま画面に出ている状態 / 描画統計（ドローコール、インスタンス数など）。
+
+ ■ 操作
+   プリセット（亜臨界 0.8 / 臨界 1.0 / 超臨界 1.25）、m スライダー（分布の形を保ったまま指数傾斜で m だけ
+   動かす）、P(0)〜P(3) のスライダー、祖先 Z_0。「次の試行」「＋100 / ＋1000 試行」（論理だけ早送り）。
+   「次の試行」で途中の試行を飛ばしても、その試行の結果は論理モデルが N_max まで計算して統計に入れる
+   （見るのをやめた試行だけを捨てると、長く続く生存試行ほど捨てられて絶滅率が偏るため）。
+   ドラッグ：回転　ホイール / ピンチ：拡大縮小　ダブルクリック：視点を戻す
+   Space：一時停止　R：リセット　N：次の試行　F：＋1000 試行　1 / 2 / 3：プリセット　H：UI 表示切替
+   音は無い（音声 API は一切呼ばない）。
+================================================================================
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分岐過程の花火 — Branching Fireworks</title>
+<style>
+  :root {
+    --ink: #eef1f8; --dim: #8e98b0; --line: rgba(150, 170, 220, .18); --glass: rgba(7, 10, 20, .68);
+    --sub: #6fb6ff; --crit: #ffd166; --super: #ff7a59; --ok: #7be0a6;
+    --sans: "Yu Gothic UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, system-ui, sans-serif;
+    --serif: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", "MS PMincho", serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { font-size: clamp(10.5px, .8vw, 15.5px); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #03040a; color: var(--ink); font-family: var(--sans); }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: grab; }
+  #gl:active { cursor: grabbing; }
+  #hud { position: fixed; inset: 0; pointer-events: none; font-variant-numeric: tabular-nums; transition: opacity .3s; }
+  #hud.off { opacity: 0; visibility: hidden; }
+  body.instant *, body.instant { transition: none !important; animation: none !important; }
+  .panel { background: var(--glass); border: 1px solid var(--line); border-radius: .8rem; padding: .7rem .85rem; pointer-events: auto;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  #colL, #colR { position: absolute; top: 1rem; width: 21rem; display: flex; flex-direction: column; gap: .55rem; }
+  #colL { left: 1rem; } #colR { right: 1rem; }
+  h3 { margin: 0 0 .45rem; font-size: .78rem; font-weight: 600; letter-spacing: .06em; color: var(--dim); display: flex; align-items: center; gap: .45rem; }
+  h3 b { color: var(--ink); font-size: 1rem; letter-spacing: 0; }
+  i { font-style: normal; } em { font-style: normal; }
+  .brand { display: flex; align-items: baseline; gap: .6rem; }
+  .brand b { font-family: var(--serif); font-size: 1.3rem; letter-spacing: .06em; white-space: nowrap; }
+  .brand span { font-size: .62rem; letter-spacing: .14em; color: var(--dim); text-transform: uppercase; white-space: nowrap; }
+  .chip { display: inline-block; font-size: .82rem; font-weight: 700; padding: .18rem .6rem; border-radius: 99rem; white-space: nowrap; color: #0a0d16; background: var(--super); }
+  .chip.sm { font-size: .68rem; padding: .1rem .5rem; }
+  .chip.sub { background: var(--sub); } .chip.crit { background: var(--crit); } .chip.super { background: var(--super); }
+  .chip.run { background: #cfd6e6; } .chip.extinct { background: #6b7386; color: #f2f4fa; } .chip.survived { background: var(--ok); }
+  .chip.warn { background: transparent; color: var(--crit); border: 1px solid var(--crit); }
+  .chip.ghost { background: transparent; color: var(--dim); border: 1px solid var(--line); font-weight: 500; }
+  .mrow { display: flex; align-items: flex-end; justify-content: space-between; margin: .5rem 0 .55rem; }
+  .mbig i { display: block; font-size: .7rem; color: var(--dim); letter-spacing: .06em; }
+  .mbig b { font-size: 2.5rem; line-height: 1; font-weight: 700; letter-spacing: -.01em; }
+  .mbig b small { font-size: 1rem; font-weight: 500; color: var(--dim); margin-right: .3rem; }
+  button { font: inherit; color: var(--ink); background: rgba(255, 255, 255, .06); border: 1px solid var(--line); border-radius: .5rem; padding: .34rem .6rem;
+    font-size: .8rem; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s; }
+  button:hover { background: rgba(255, 255, 255, .13); }
+  button:focus-visible, input:focus-visible { outline: 2px solid #9ec5ff; outline-offset: 2px; }
+  button.on { background: var(--ink); color: #0a0d16; border-color: transparent; font-weight: 700; }
+  .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: .35rem; margin-bottom: .55rem; }
+  .sl { display: grid; grid-template-columns: 5.2rem 1fr 3.2rem; align-items: center; gap: .5rem; font-size: .8rem; margin: .16rem 0; }
+  .sl span em { color: var(--dim); font-size: .68rem; margin-left: .35rem; }
+  .sl output { text-align: right; font-weight: 600; }
+  .sl.m { margin-bottom: .45rem; padding-bottom: .5rem; border-bottom: 1px solid var(--line); }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 1.15rem; background: transparent; margin: 0; cursor: pointer; --v: 50%; --c: #cfd6e6; }
+  input[type=range]::-webkit-slider-runnable-track { height: .42rem; border-radius: 99rem; background: linear-gradient(90deg, var(--c) var(--v), rgba(255, 255, 255, .13) var(--v)); }
+  input[type=range]::-moz-range-track { height: .42rem; border-radius: 99rem; background: linear-gradient(90deg, var(--c) var(--v), rgba(255, 255, 255, .13) var(--v)); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: .95rem; height: .95rem; margin-top: -.27rem; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 0 0 3px rgba(0, 0, 0, .35); }
+  input[type=range]::-moz-range-thumb { width: .95rem; height: .95rem; border-radius: 50%; background: #fff; border: 0; }
+  .z0 { display: flex; align-items: center; gap: .4rem; font-size: .78rem; margin-top: .5rem; padding-top: .5rem; border-top: 1px solid var(--line); color: var(--dim); }
+  .z0 b { color: var(--ink); min-width: 1.2rem; text-align: center; font-size: .95rem; }
+  .z0 button { padding: .1rem .5rem; } .z0 .nmax { margin-left: auto; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: .28rem .8rem; margin: 0; font-size: .8rem; }
+  dt { color: var(--dim); } dd { margin: 0; text-align: right; font-weight: 700; font-size: .92rem; }
+  .zrow { display: flex; gap: 1.1rem; align-items: flex-end; }
+  .zrow i { display: block; font-size: .7rem; color: var(--dim); letter-spacing: .05em; }
+  .zrow b { font-size: 1.7rem; line-height: 1.05; font-weight: 700; }
+  .zrow .zbig b { font-size: 2.5rem; }
+  .sub2 { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center; font-size: .76rem; color: var(--dim); margin: .35rem 0 .45rem; }
+  .sub2 b { color: var(--ink); }
+  canvas.chart { display: block; width: 100%; border-radius: .45rem; background: rgba(255, 255, 255, .03); }
+  .cmp { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; margin-bottom: .5rem; }
+  .cmp i { display: block; font-size: .68rem; color: var(--dim); white-space: nowrap; }
+  .cmp b { display: block; font-size: 1.45rem; line-height: 1.15; }
+  .cmp em { display: block; font-size: .66rem; color: var(--dim); white-space: nowrap; }
+  .btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: .35rem; margin-top: .5rem; }
+  .note { margin: .4rem 0 0; font-size: .66rem; color: var(--dim); line-height: 1.5; }
+  #banner { position: absolute; left: 50%; bottom: 5.6rem; transform: translateX(-50%); text-align: center; white-space: nowrap; pointer-events: none;
+    font-family: var(--serif); font-size: 2.5rem; letter-spacing: .12em; text-shadow: 0 0 1.2rem #000, 0 0 .3rem #000, 0 .1rem .2rem #000; opacity: 0; transition: opacity .35s; }
+  #banner.on { opacity: 1; }
+  #banner small { display: block; font-family: var(--sans); font-size: .9rem; letter-spacing: .08em; color: #d5dbea; margin-top: .2rem; }
+  #bar { position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); display: flex; align-items: center; gap: .35rem; padding: .4rem .5rem; border-radius: 99rem; }
+  #bar button { border-radius: 99rem; } #bar .sep { width: 1px; height: 1.2rem; background: var(--line); margin: 0 .2rem; }
+  #bar .lbl { font-size: .72rem; color: var(--dim); margin: 0 .1rem 0 .2rem; }
+  #bPlay { min-width: 2.6rem; }
+  #genbar { position: absolute; left: 50%; bottom: 3.9rem; transform: translateX(-50%); width: min(30rem, 46vw); font-size: .64rem; color: var(--dim); display: flex; align-items: center; gap: .5rem; white-space: nowrap; }
+  #genbar div { flex: 1; height: .32rem; border-radius: 99rem; position: relative; }
+  #genbar div s { position: absolute; top: -.22rem; width: 2px; height: .76rem; background: #fff; border-radius: 1px; box-shadow: 0 0 .4rem #fff; }
+  #bSheet { display: none; }
+  /* ── タイトルカード ── */
+  #title { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; cursor: pointer; transition: opacity .6s; }
+  #title.off { opacity: 0; pointer-events: none; visibility: hidden; }
+  #title .veil { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(3, 4, 10, .22) 0%, rgba(3, 4, 10, 0) 16%, rgba(3, 4, 10, 0) 54%, rgba(3, 4, 10, .62) 68%, rgba(3, 4, 10, .78) 84%, rgba(3, 4, 10, .92) 100%); }
+  #title .tw { position: relative; text-align: center; padding: 0 4vw 7vh; }
+  #title .kick { margin: 0 0 .9vw; font-size: clamp(9px, 1.15vw, 17px); letter-spacing: .42em; color: #ffd9a8; text-indent: .42em; text-shadow: 0 0 1rem #000; }
+  #title h1 { margin: 0; font-family: var(--serif); font-weight: 800; font-size: clamp(36px, 9.5vw, 120px); line-height: 1.12; letter-spacing: .06em; white-space: nowrap; text-indent: .06em;
+    color: #fff8ec; text-shadow: 0 0 .5em rgba(2, 3, 8, .95), 0 0 .12em rgba(2, 3, 8, .9), 0 .04em .08em rgba(0, 0, 0, .9), 0 0 1.1em rgba(255, 140, 60, .35); }
+  #title .sub { margin: 1.1vw 0 2vw; font-size: clamp(11px, 1.55vw, 22px); letter-spacing: .1em; color: #dfe5f3; text-shadow: 0 0 .8rem #000, 0 0 .2rem #000; }
+  #bStart { font-size: clamp(12px, 1.2vw, 17px); padding: .7em 1.7em; border-radius: 99rem; background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .4); letter-spacing: .1em; }
+  @media (max-width: 860px) {
+    html { font-size: 12.5px; }
+    #colL { display: none; position: fixed; left: .5rem; right: .5rem; top: auto; bottom: 4.2rem; width: auto; max-height: 62vh; overflow: auto; }
+    body.sheet #colL { display: flex; }
+    #colR { left: .5rem; right: .5rem; top: .5rem; width: auto; }
+    #pTrial canvas, #pTrial .sub2 span:last-child { display: none; }
+    #pTrial { padding: .5rem .7rem; } .zrow b { font-size: 1.3rem; } .zrow .zbig b { font-size: 1.9rem; }
+    #genbar { display: none; } #banner { font-size: 1.6rem; bottom: 4.6rem; white-space: normal; width: 92vw; }
+    #bar { bottom: .5rem; max-width: 96vw; } #bar .wide { display: none; } #bSheet { display: inline-block; }
+    #title .sub { white-space: normal; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="分岐過程の花火の 3D 表示。ドラッグで回転、ホイールで拡大縮小"></canvas>
+<div id="hud">
+  <div id="colL">
+    <div class="panel" id="pDist">
+      <div class="brand"><b>分岐過程の花火</b><span>Galton–Watson</span></div>
+      <div class="mrow"><div class="mbig"><i>平均再生産数（子の数の平均）</i><b><small>m =</small><span id="mVal">1.250</span></b></div><span id="regime" class="chip super">超臨界 m &gt; 1</span></div>
+      <div class="presets"><button data-preset="sub">亜臨界 0.8</button><button data-preset="crit">臨界 1.0</button><button data-preset="super">超臨界 1.25</button></div>
+      <label class="sl m"><span>m を動かす</span><input id="mSl" type="range" min="0.3" max="2.2" step="0.01" aria-label="平均再生産数 m"><output id="mOut"></output></label>
+      <div id="pk">
+        <label class="sl"><span>P(0)<em>子なし</em></span><input data-k="0" type="range" min="0" max="1" step="0.005" aria-label="子が 0 個の確率"><output></output></label>
+        <label class="sl"><span>P(1)<em>1 個</em></span><input data-k="1" type="range" min="0" max="1" step="0.005" aria-label="子が 1 個の確率"><output></output></label>
+        <label class="sl"><span>P(2)<em>2 個</em></span><input data-k="2" type="range" min="0" max="1" step="0.005" aria-label="子が 2 個の確率"><output></output></label>
+        <label class="sl"><span>P(3)<em>3 個</em></span><input data-k="3" type="range" min="0" max="1" step="0.005" aria-label="子が 3 個の確率"><output></output></label>
+      </div>
+      <div class="z0"><span>祖先 Z₀</span><button id="z0m" aria-label="祖先を減らす">−</button><b id="z0v">1</b><button id="z0p" aria-label="祖先を増やす">＋</button>
+        <span class="nmax">打ち切り N<sub>max</sub> = <b id="nmaxV">30</b> 世代</span></div>
+    </div>
+    <div class="panel" id="pTheory">
+      <h3>理論値　G(s) = Σ P(k) sᵏ</h3>
+      <dl>
+        <dt>絶滅確率 q（q = G(q) の最小解）</dt><dd id="thQ">—</dd>
+        <dt>N<sub>max</sub> 世代までに絶滅する確率 q<sub>N</sub></dt><dd id="thQN">—</dd>
+        <dt id="thEl">世代 n の期待個体数 mⁿ</dt><dd id="thE">—</dd>
+        <dt>子の数の分散 σ²</dt><dd id="thVar">—</dd>
+      </dl>
+    </div>
+  </div>
+  <div id="colR">
+    <div class="panel" id="pTrial">
+      <h3>この試行 <b id="trNo">#1</b><span id="trPhase" class="chip sm run">進行中</span></h3>
+      <div class="zrow"><div><i>世代 n</i><b id="genV">0</b></div><div class="zbig"><i>論理個体数 Zₙ（真値）</i><b id="zV">1</b></div></div>
+      <div class="sub2"><span>描画粒子 <b id="drawnV">1</b></span><span id="thinV" class="chip sm warn" hidden>描画間引き中</span><span>期待値 <b id="expV">1</b></span></div>
+      <canvas id="cvZ" class="chart" width="660" height="300" aria-label="世代ごとの個体数のグラフ（対数目盛）"></canvas>
+    </div>
+    <div class="panel" id="pStats">
+      <h3>試行を重ねる：実測 → 理論</h3>
+      <div class="cmp">
+        <div><i>実測の絶滅率</i><b id="stRate">—</b><em id="stCnt">0 / 0 試行</em></div>
+        <div><i>理論 q<sub>N</sub></i><b id="stQ">—</b><em id="stDev">—</em></div>
+        <div><i>実測の生存率</i><b id="stSurv">—</b><em id="stSurvT">—</em></div>
+      </div>
+      <canvas id="cvC" class="chart" width="660" height="236" aria-label="絶滅率が理論値へ近づくグラフ"></canvas>
+      <div class="btns"><button id="bNext">次の試行 ▸</button><button id="b100">＋100 試行</button><button id="b1000">＋1000 試行</button></div>
+      <p class="note">＋N 試行は論理モデルだけを早送りする（描画なし）。消えた家系は蘇らず、次は必ず新しい試行として始まる。</p>
+    </div>
+  </div>
+  <div id="banner"></div>
+  <div id="genbar"><span>世代 0</span><div id="genGrad"><s id="genMark"></s></div><span id="genMax">30</span></div>
+  <div id="bar" class="panel">
+    <button id="bPlay" aria-label="一時停止 / 再生">⏸</button><button id="bReset">リセット</button><button id="bSheet">分布と統計</button>
+    <span class="sep wide"></span><span class="lbl wide">速度</span>
+    <button data-spd="0.5" class="wide">½</button><button data-spd="1" class="wide on">1</button><button data-spd="2" class="wide">2</button><button data-spd="4" class="wide">4</button>
+    <span class="sep wide"></span><button id="bView" class="wide">視点を戻す</button><button id="bUI" class="wide">UI を隠す</button>
+    <span id="branch" class="chip sm ghost wide">決定論タイムライン</span>
+  </div>
+</div>
+<div id="title">
+  <div class="veil"></div>
+  <div class="tw">
+    <p class="kick">GALTON–WATSON BRANCHING PROCESS</p>
+    <h1 id="titleText">分岐過程の花火</h1>
+    <p class="sub">平均 m が 1 を跨ぐと、家系は「必ず消える」から「生き残って増え続ける」へ</p>
+    <button id="bStart">はじめる — 祖先 1 個から</button>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ═════════════════════════════ §1 論理コア（THREE にも DOM にも依存しない） ═════════════════════════════
+/*CORE-BEGIN*/
+const Core = (() => {
+  'use strict';
+  const EXACT_LIMIT = 16384;        // Z_n がこれ以下なら個体ごとに独立抽選。超えたら多項分布で一括（O(1)）
+  const FLOAT_LIMIT = 4e15;         // これを超える個体数は倍精度で整数を厳密に持てないので正規近似（クランプではない）
+  const DEFAULT_SEED = 20261204;
+  const STRIDE = 14;                // 描画インスタンス 1 個の float 数
+  const PRESETS = { sub: [0.44, 0.36, 0.16, 0.04], crit: [0.3, 0.4, 0.3, 0], super: [0.27, 0.33, 0.28, 0.12] };
+  // 運動の定数（1 世代 = genTime 秒を単位に決める）。描画専用で、論理過程には一切影響しない
+  const MOT = { drag: 3.2, rise: 1.05, burst: 1.2, launch: 3.2, flat: 0.55, jitter: 0.14 };
+  const HOLD_EXT = 2.0, HOLD_SURV = 4.0;   // 絶滅後 / 打ち切り到達後に次の試行まで待つ秒数
+
+  // ───────── 乱数：sfc32。（seed, 試行番号, ストリーム番号）ごとに独立な列。1 = 論理、2 = 描画 ─────────
+  function hash32(x) { x |= 0; x = Math.imul(x ^ (x >>> 16), 0x85ebca6b); x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35); return (x ^ (x >>> 16)) >>> 0; }
+  function makeRng(seed, trial, stream) {
+    let a = hash32(seed ^ 0x9e3779b9), b = hash32((trial | 0) + 0x7f4a7c15 ^ a), c = hash32(Math.imul(stream | 0, 0x632be5ab) ^ b ^ 0x1b873593), d = 1;
+    const next = () => {
+      a |= 0; b |= 0; c |= 0; d |= 0;
+      const t = (a + b | 0) + d | 0; d = d + 1 | 0; a = b ^ (b >>> 9); b = c + (c << 3) | 0; c = (c << 21) | (c >>> 11); c = c + t | 0;
+      return (t >>> 0) / 4294967296;
+    };
+    for (let i = 0; i < 16; i++) next();
+    return next;
+  }
+
+  // ───────── 子孫数分布 P(k), k = 0..3 ─────────
+  function normDist(d) {
+    if (typeof d === 'string') d = PRESETS[d] || PRESETS.super;
+    const p = [0, 0, 0, 0]; let s = 0;
+    for (let k = 0; k < 4; k++) { const v = +(d && d[k]); p[k] = v > 0 && isFinite(v) ? v : 0; s += p[k]; }
+    if (!(s > 0)) return [1, 0, 0, 0];
+    if (Math.abs(s - 1) > 1e-12) for (let k = 0; k < 4; k++) p[k] /= s;   // 既に合計 1 ならビット単位で保つ
+    return p;
+  }
+  // 抽選用のしきい値。確率 0 の k が丸め誤差で選ばれないよう、最後の正の k 以降は 2（> 1）にする
+  function cdfOf(p) { let L = 3; while (L > 0 && p[L] <= 0) L--; const c = [0, 0, 0]; let s = 0; for (let k = 0; k < 3; k++) { s += p[k]; c[k] = k >= L ? 2 : s; } return c; }
+  const mean = (p) => p[1] + 2 * p[2] + 3 * p[3];
+  const variance = (p) => { const m = mean(p); return p[1] + 4 * p[2] + 9 * p[3] - m * m; };
+  const G = (p, s) => p[0] + s * (p[1] + s * (p[2] + s * p[3]));        // 確率母関数
+  const regimeOf = (p) => { const m = mean(p); return Math.abs(m - 1) < 1e-9 ? 'crit' : m < 1 ? 'sub' : 'super'; };
+  // 指数傾斜 P_θ(k) ∝ P(k) e^{θk} で平均を mTarget に合わせる（形を保ったまま m だけ動かす 1 パラメータ族）
+  function tiltToMean(p, mTarget) {
+    let lo = 0, hi = 3; while (lo < 3 && p[lo] <= 0) lo++; while (hi > 0 && p[hi] <= 0) hi--;
+    if (lo >= hi) return p.slice();
+    const mt = Math.min(hi - 1e-6, Math.max(lo + 1e-6, mTarget));
+    const at = (th) => { const q = p.map((v, k) => v * Math.exp(th * (k - 1.5))); const s = q[0] + q[1] + q[2] + q[3]; return q.map((v) => v / s); };
+    let a = -60, b = 60;
+    for (let i = 0; i < 200; i++) { const c = (a + b) / 2; if (mean(at(c)) < mt) a = c; else b = c; }
+    return at((a + b) / 2);
+  }
+
+  // ───────── 理論値 ─────────
+  // 絶滅確率 q：q = G(q) の [0,1] 内の最小不動点。m ≤ 1 は解析的に 1、P(1)=1 は 0、m > 1 だけ [0,1) で二分法
+  function extinctionProb(p) {
+    if (p[1] >= 1 - 1e-15) return 0;
+    if (mean(p) <= 1 + 1e-12) return 1;
+    if (p[0] <= 0) return 0;
+    const f = (s) => G(p, s) - s;                       // f(0) = P(0) > 0、(q, 1) で負
+    let d = 0.5; while (f(1 - d) >= 0 && d > 1e-16) d *= 0.5;
+    let lo = 0, hi = 1 - d;
+    for (let i = 0; i < 200 && hi - lo > 1e-16; i++) { const c = (lo + hi) / 2; if (f(c) > 0) lo = c; else hi = c; }
+    return (lo + hi) / 2;
+  }
+  // q_n = G^(n)(0) = P(Z_n = 0 | Z_0 = 1)
+  function qSeq(p, N) { const a = new Float64Array(N + 1); for (let n = 0; n < N; n++) a[n + 1] = G(p, a[n]); return a; }
+  // 打ち切り世代 N_max の自動設定：超臨界・臨界は q − q_N < 1e-4（30〜60）、亜臨界は 1 − q_N < 1e-5（50〜400）
+  function autoNmax(p) {
+    if (p[1] >= 1 - 1e-15) return 30;
+    const q = extinctionProb(p); let s = 0, n = 0;
+    if (mean(p) < 1 - 1e-9) { while ((n < 50 || 1 - s >= 1e-5) && n < 400) { s = G(p, s); n++; } return n; }
+    while ((n < 30 || q - s >= 1e-4) && n < 60) { s = G(p, s); n++; }
+    return n;
+  }
+  function theory(dist, z0 = 1, nMax = 0) {
+    const p = normDist(dist), m = mean(p), q1 = extinctionProb(p);
+    const N = nMax > 0 ? Math.min(2000, Math.floor(nMax)) : autoNmax(p), qs = qSeq(p, N);
+    return { dist: p, m, variance: variance(p), regime: regimeOf(p), z0, nMax: N, autoNmax: autoNmax(p),
+      q1, q: Math.pow(q1, z0), qN1: qs[N], qN: Math.pow(qs[N], z0), truncBias: Math.pow(q1, z0) - Math.pow(qs[N], z0), qSeq1: qs,
+      expected: (n) => z0 * Math.pow(m, n), extinctBy: (n) => Math.pow(qs[Math.min(N, Math.max(0, n))], z0) };
+  }
+
+  // ───────── 二項・多項抽選（大きな Z_n を O(1) で進めるため） ─────────
+  const ST = [0.0810614667953272, 0.0413406959554092, 0.0276779256849983, 0.02079067210376509, 0.0166446911898211,
+    0.0138761288230707, 0.0118967099458917, 0.010411265261972, 0.00925546218271273, 0.00833056343336287];
+  function stirlingTail(k) { if (k <= 9) return ST[k]; const s = (k + 1) * (k + 1); return (1 / 12 - (1 / 360 - 1 / 1260 / s) / s) / (k + 1); }
+  function gauss(rng) { const u = 1 - rng(), v = rng(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+  function binomial(rng, n, p) {
+    if (!(n > 0) || !(p > 0)) return 0;
+    if (p >= 1) return n;
+    if (p > 0.5) return n - binomial(rng, n, 1 - p);
+    if (n > FLOAT_LIMIT) return Math.min(n, Math.max(0, Math.round(n * p + Math.sqrt(n * p * (1 - p)) * gauss(rng))));
+    if (n * p < 10) {                                  // 逆関数法（pmf の漸化式で順に探す）
+      const s = p / (1 - p), a = (n + 1) * s; let r = Math.exp(n * Math.log1p(-p)), u = rng(), x = 0;
+      while (u > r) { u -= r; x++; r *= a / x - s; if (x >= n || !(r > 0)) break; }
+      return Math.min(x, n);
+    }
+    // BTRS（Hörmann 1993, transformed rejection with squeeze）。厳密な二項分布、期待 O(1)
+    const sd = Math.sqrt(n * p * (1 - p)), b = 1.15 + 2.53 * sd, a = -0.0873 + 0.0248 * b + 0.01 * p, c = n * p + 0.5;
+    const vr = 0.92 - 4.2 / b, r = p / (1 - p), alpha = (2.83 + 5.1 / b) * sd, m = Math.floor((n + 1) * p);
+    for (;;) {
+      const u = rng() - 0.5; let v = rng(); const us = 0.5 - Math.abs(u), k = Math.floor((2 * a / us + b) * u + c);
+      if (us >= 0.07 && v <= vr) return k;
+      if (k < 0 || k > n || !(v > 0)) continue;
+      v = Math.log(v * alpha / (a / (us * us) + b));
+      const ub = (m + 0.5) * Math.log((m + 1) / (r * (n - m + 1))) + (n + 1) * Math.log((n - m + 1) / (n - k + 1))
+        + (k + 0.5) * Math.log(r * (n - k + 1) / (k + 1)) + stirlingTail(m) + stirlingTail(n - m) - stirlingTail(k) - stirlingTail(n - k);
+      if (v <= ub) return k;
+    }
+  }
+
+  // ───────── 1 世代進める：Z 個体それぞれが P(k) から独立に k を抽選し、子の総数を返す ─────────
+  // cnt[k] = 子が k 個だった個体数。ks を渡すと（Z ≤ EXACT_LIMIT のとき）個体ごとの k も書き込む
+  function stepGen(rng, Z, P, ks, cnt) {
+    let c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+    if (Z <= EXACT_LIMIT) {
+      const t0 = P.cdf[0], t1 = P.cdf[1], t2 = P.cdf[2];
+      for (let i = 0; i < Z; i++) {
+        const u = rng(), k = u < t0 ? 0 : u < t1 ? 1 : u < t2 ? 2 : 3;
+        if (ks) ks[i] = k;
+        if (k === 0) c0++; else if (k === 1) c1++; else if (k === 2) c2++; else c3++;
+      }
+    } else {                                            // 多項分布 = 二項分布の連鎖
+      const p = P.dist, r1 = 1 - p[0], r2 = p[2] + p[3];
+      c0 = binomial(rng, Z, p[0]); let r = Z - c0;
+      c1 = r1 > 0 ? binomial(rng, r, Math.min(1, p[1] / r1)) : 0; r -= c1;
+      c2 = r2 > 0 ? binomial(rng, r, Math.min(1, p[2] / r2)) : 0; c3 = r2 > 0 ? r - c2 : 0;
+    }
+    if (cnt) { cnt[0] = c0; cnt[1] = c1; cnt[2] = c2; cnt[3] = c3; }
+    return c1 + 2 * c2 + 3 * c3;
+  }
+
+  // ───────── パラメータ一式（＝セッション）。同じ値なら結果列まで完全に同じ ─────────
+  const clampInt = (v, a, b) => Math.min(b, Math.max(a, Math.round(+v) || 0));
+  function makeParams(o = {}) {
+    const z0 = clampInt(o.z0 ?? 1, 1, 12), th = theory(o.dist ?? 'super', z0, +o.nMax > 0 ? +o.nMax : 0);
+    const P = { seed: ((+o.seed >= 0 ? +o.seed : DEFAULT_SEED) >>> 0), dist: th.dist, cdf: cdfOf(th.dist), z0, nMax: th.nMax,
+      genTime: +o.genTime > 0 ? +o.genTime : 0.8, kDraw: clampInt(o.kDraw ?? 5000, 16, EXACT_LIMIT), theory: th };
+    P.instCap = Math.min(P.kDraw * (P.nMax + 1) + z0, 420000);
+    P.key = JSON.stringify([P.seed, P.dist, z0, P.nMax, P.genTime, P.kDraw]);
+    P.slots = { start: [0], ext: [], endGen: [], cumExt: [0] };
+    P.zCache = new Map(); P.buildCache = new Map();
+    return P;
+  }
+
+  // ───────── 論理モデル：試行 j の Z_0, Z_1, … を回す（描画とは無関係に完結） ─────────
+  function runTrial(P, j, keep) {
+    const rng = makeRng(P.seed, j, 1), Zs = keep ? [P.z0] : null;
+    let Z = P.z0, n = 0;
+    while (n < P.nMax && Z > 0) { Z = stepGen(rng, Z, P, null, null); n++; if (keep) Zs.push(Z); }
+    return { extinct: Z === 0, endGen: n, Zend: Z, Zs };   // endGen = 絶滅した世代（初めて Z_n = 0）または N_max
+  }
+  function trialZs(P, j) {
+    let z = P.zCache.get(j);
+    if (!z) { z = runTrial(P, j, true).Zs; if (P.zCache.size > 96) P.zCache.delete(P.zCache.keys().next().value); P.zCache.set(j, z); }
+    return z;
+  }
+  // R 回の独立試行の統計（試行番号 first .. first+R−1）
+  function runTrials(P, R, first = 0) {
+    const N = P.nMax, sumZ = new Float64Array(N + 1), alive = new Float64Array(N + 1); let extinct = 0, maxZ = 0;
+    for (let i = 0; i < R; i++) {
+      const rng = makeRng(P.seed, first + i, 1); let Z = P.z0, n = 0;
+      sumZ[0] += Z; alive[0]++;
+      while (n < N && Z > 0) { Z = stepGen(rng, Z, P, null, null); n++; sumZ[n] += Z; if (Z > 0) alive[n]++; if (Z > maxZ) maxZ = Z; }
+      if (Z === 0) extinct++;
+    }
+    return { R, nMax: N, extinct, survived: R - extinct, rate: extinct / R, sumZ, alive, maxZ };
+  }
+
+  // ───────── タイムライン：試行を順に並べる。試行 j の長さ = 終了世代 × genTime + 待ち時間 ─────────
+  function ensureSlots(P, t, jMin = -1) {
+    const S = P.slots;
+    while (S.start[S.start.length - 1] <= t || S.ext.length <= jMin) {
+      const j = S.ext.length, r = runTrial(P, j, false);
+      S.ext.push(r.extinct ? 1 : 0); S.endGen.push(r.endGen); S.cumExt.push(S.cumExt[j] + (r.extinct ? 1 : 0));
+      S.start.push(S.start[j] + r.endGen * P.genTime + (r.extinct ? HOLD_EXT : HOLD_SURV));
+    }
+  }
+  function slotAt(P, t) {
+    ensureSlots(P, t); const s = P.slots.start; let lo = 0, hi = s.length - 1;
+    while (hi - lo > 1) { const c = (lo + hi) >> 1; if (s[c] <= t) lo = c; else hi = c; }
+    return lo;
+  }
+  const trialStart = (P, j) => { ensureSlots(P, -1, j); return P.slots.start[j]; };
+  const timeOfGen = (P, j, n) => trialStart(P, j) + n * P.genTime;
+
+  // 時刻 t の状態（純粋関数）。個体数・絶滅判定・累積統計はすべて論理モデルの値
+  function getState(P, t) {
+    t = Math.max(0, +t || 0);
+    const j = slotAt(P, t), S = P.slots, T = P.genTime, tau = t - S.start[j], endGen = S.endGen[j], extinct = !!S.ext[j];
+    const Zs = trialZs(P, j), gen = Math.min(Math.floor(tau / T + 1e-9), endGen), decided = tau >= endGen * T - 1e-9;
+    const trials = j + (decided ? 1 : 0), ext = S.cumExt[j] + (decided && extinct ? 1 : 0), th = P.theory;
+    const rate = trials ? ext / trials : NaN, sigma = trials ? Math.sqrt(th.qN * (1 - th.qN) / trials) : NaN;
+    return { t, trial: j, tau, trialStart: S.start[j], trialEnd: S.start[j + 1], gen, genClock: tau / T, endGen, Z: Zs[gen], Zs,
+      phase: !decided ? 'run' : extinct ? 'extinct' : 'survived', extinct: decided && extinct, extinctGen: extinct ? endGen : -1,
+      expected: th.expected(gen), extinctByGen: th.extinctBy(gen),
+      trials, extinctCount: ext, survivedCount: trials - ext, extinctRate: rate, survivalRate: trials ? 1 - rate : NaN,
+      sigma, zScore: trials && sigma > 0 ? (rate - th.qN) / sigma : 0,
+      m: th.m, q: th.q, qN: th.qN, regime: th.regime, nMax: P.nMax, z0: P.z0, seed: P.seed, dist: P.dist.slice() };
+  }
+
+  // ───────── 描画データ：試行 j の家系樹を「描く個体」について作る ─────────
+  // 論理乱数列（ストリーム 1）は runTrial と同じ順で消費するので Z_n は完全に一致する。
+  // 空間配置・間引き・間引き中の k の割り当ては描画乱数列（ストリーム 2）だけを使う。
+  // インスタンス: [0..2] 出発点, [3] 出発時刻, [4..6] 初速, [7] 寿命, [8] 世代, [9] 子の数 k, [10] 乱数, [11] 色相のずれ,
+  //               [12] 描いている子孫が届いた最大世代, [13] 1 = この先に「生きているが描いていない」子孫がいる
+  // 世代を追って少しずつ作る（upto 世代まで。省略すると最後まで）。途中まで作った状態と最後まで作った状態とで、
+  // 「第 g 世代を描くのに使う値」は変わらない：[12] は min(真値, 作った世代) になるが、シェーダは uGen ≤ [12] + 1 かどうか
+  // しか見ず、[13] と k は子孫が途絶えた後・寿命が尽きた後にしか見ないので、g + 1 世代まで作ってあれば確定している。
+  function buildTrial(P, j, upto = Infinity) {
+    let b = P.buildCache.get(j);
+    if (!b) { b = startBuild(P, j); if (P.buildCache.size >= 3) P.buildCache.delete(P.buildCache.keys().next().value); P.buildCache.set(j, b); }
+    if (!b.done && b.built < upto) b.extend(upto);
+    return b;
+  }
+  function startBuild(P, j) {
+    const T = P.genTime, N = P.nMax, K = P.kDraw, S = STRIDE, cap = P.instCap;
+    const rngL = makeRng(P.seed, j, 1), rngR = makeRng(P.seed, j, 2);
+    const D = MOT.drag / T, riseV = MOT.rise / T, E = (a) => (1 - Math.exp(-D * a)) / D;
+    const sBurst = MOT.burst / E(T), sLaunch = (MOT.launch - MOT.rise) / E(T);
+    let capNow = Math.min(cap, 1024), inst = new Float32Array(capNow * S), par = new Int32Array(capNow), count = 0;
+    const grow = (need) => {
+      if (need <= capNow) return;
+      while (capNow < need) capNow = Math.min(cap, capNow * 2);
+      const a = new Float32Array(capNow * S); a.set(inst.subarray(0, count * S)); inst = a;
+      const b = new Int32Array(capNow); b.set(par.subarray(0, count)); par = b;
+    };
+    const Zs = [P.z0], genStart = [0], genCount = [P.z0], cnt = [0, 0, 0, 0], rem = [0, 0, 0, 0], dirs = new Float64Array(9);
+    let ks = null, off = null, lidx = new Int32Array(P.z0);
+    grow(P.z0);
+    for (let i = 0; i < P.z0; i++) {                    // 第 0 世代：地面から打ち上げ
+      const o = i * S, ang = (i / P.z0) * 2 * Math.PI + 0.6, rad = P.z0 > 1 ? 0.9 + 0.22 * P.z0 : 0;
+      const tx = (rngR() - 0.5) * 0.5, tz = (rngR() - 0.5) * 0.5, jit = rngR() * (P.z0 > 1 ? MOT.jitter : 0);
+      inst[o] = rad * Math.cos(ang); inst[o + 1] = 0; inst[o + 2] = rad * Math.sin(ang); inst[o + 3] = 0;
+      inst[o + 4] = tx; inst[o + 5] = sLaunch; inst[o + 6] = tz; inst[o + 7] = T * (1 - jit);
+      inst[o + 8] = 0; inst[o + 9] = 0; inst[o + 10] = rngR(); inst[o + 11] = rngR(); inst[o + 12] = 0; inst[o + 13] = 0;
+      par[i] = -1; lidx[i] = i;
+    }
+    count = P.z0;
+    let Z = P.z0, n = 0;
+    const out = { j, inst: null, count: 0, Zs, genStart, genCount, extinct: false, endGen: -1, built: 0, done: false, version: 0, extend };
+    const settle = () => {                              // 第 n 世代ができた直後：ここで終わりかどうか
+      if (Z === 0) { out.extinct = true; out.done = true; out.endGen = n; return; }
+      if (n < N) return;
+      const gs = genStart[n], gc = genCount[n];         // 打ち切り：最終世代は生きたまま漂い続ける
+      for (let i = 0; i < gc; i++) { const o = (gs + i) * S; inst[o + 7] = HOLD_SURV + 4 * T; inst[o + 9] = 1; inst[o + 13] = 1; }
+      out.done = true; out.endGen = n;
+    };
+    function extend(upto) {
+      while (!out.done && n < upto) step();
+      for (let i = count - 1; i >= 0; i--) {            // 逆順に 1 回たどり、子孫の到達世代と「間引きあり」を親へ伝える（何度やっても同じ結果）
+        const p = par[i]; if (p < 0) continue; const o = i * S, q = p * S;
+        if (inst[o + 12] > inst[q + 12]) inst[q + 12] = inst[o + 12];
+        if (inst[o + 13] > 0) inst[q + 13] = 1;
+      }
+      out.inst = inst.subarray(0, count * S); out.count = count; out.built = n; out.version++;
+    }
+    function step() {                                   // 第 n 世代 → 第 n+1 世代
+      const gs = genStart[n], gc = genCount[n];
+      const exact = Z <= EXACT_LIMIT;
+      if (exact && (!ks || ks.length < Z)) { ks = new Uint8Array(Math.min(EXACT_LIMIT, Math.max(256, Z * 2))); off = new Int32Array(ks.length + 1); }
+      const next = stepGen(rngL, Z, P, exact ? ks : null, cnt);          // ← 論理の 1 世代。描画側は結果を受け取るだけ
+      let cand = 0;
+      if (exact) {
+        off[0] = 0; for (let a = 0; a < Z; a++) off[a + 1] = off[a] + ks[a];
+        for (let i = 0; i < gc; i++) { const k = ks[lidx[i]]; inst[(gs + i) * S + 9] = k; cand += k; }
+      } else {                                          // 個体を区別しない領域：描く個体の k は論理の内訳から多変量超幾何で取る
+        rem[0] = cnt[0]; rem[1] = cnt[1]; rem[2] = cnt[2]; rem[3] = cnt[3]; let tot = Z;
+        for (let i = 0; i < gc; i++) {
+          let u = rngR() * tot, k = u < rem[0] ? 0 : (u -= rem[0]) < rem[1] ? 1 : (u -= rem[1]) < rem[2] ? 2 : 3;
+          if (!(rem[k] > 0)) k = rem[3] > 0 ? 3 : rem[2] > 0 ? 2 : rem[1] > 0 ? 1 : 0;
+          rem[k]--; tot--; inst[(gs + i) * S + 9] = k; cand += k;
+        }
+      }
+      const Kn = Math.max(0, Math.min(K, Math.floor((cap - count) / Math.max(1, N - n))));
+      let need = Math.min(cand, Kn), left = cand; const thin = cand > need, start = count, nl = new Int32Array(need);
+      grow(count + need);
+      for (let i = 0; i < gc; i++) {
+        const po = (gs + i) * S, k = inst[po + 9];
+        if (k === 0) continue;
+        const life = inst[po + 7], e = E(life), tb = inst[po + 3] + life;
+        const ex = inst[po] + inst[po + 4] * e, ey = inst[po + 1] + inst[po + 5] * e + riseV * life, ez = inst[po + 2] + inst[po + 6] * e;
+        // 兄弟の飛ぶ向き：ランダムな軸に対して対称（2 個なら正反対、3 個なら 120° おき）
+        const cz = 2 * rngR() - 1, ph = 2 * Math.PI * rngR(), sz = Math.sqrt(1 - cz * cz), ax = sz * Math.cos(ph), ay = cz, az = sz * Math.sin(ph);
+        const roll = 2 * Math.PI * rngR();
+        dirs[0] = ax; dirs[1] = ay; dirs[2] = az;
+        if (k === 2) { dirs[3] = -ax; dirs[4] = -ay; dirs[5] = -az; }
+        else if (k === 3) {
+          let bx = -az, bz = ax, bl = Math.hypot(bx, bz); if (bl < 1e-6) { bx = 1; bz = 0; bl = 1; } bx /= bl; bz /= bl;
+          const cx = ay * bz, cy = az * bx - ax * bz, c2 = -ay * bx;
+          for (let q = 0; q < 3; q++) { const w = roll + q * 2.0943951023931953, cw = Math.cos(w), sw = Math.sin(w);
+            dirs[q * 3] = bx * cw + cx * sw; dirs[q * 3 + 1] = cy * sw; dirs[q * 3 + 2] = bz * cw + c2 * sw; }
+        }
+        let dropped = false;
+        for (let q = 0; q < k; q++) {
+          const sp = sBurst * (0.72 + 0.56 * rngR()), sd = rngR(), dl = (rngR() - 0.5) * 0.14, jit = rngR() * MOT.jitter;
+          if (thin) { const take = rngR() * left < need; left--; if (!take) { dropped = true; continue; } }
+          need--;
+          const o = count * S;
+          inst[o] = ex; inst[o + 1] = ey; inst[o + 2] = ez; inst[o + 3] = tb;
+          inst[o + 4] = dirs[q * 3] * sp; inst[o + 5] = dirs[q * 3 + 1] * sp * MOT.flat; inst[o + 6] = dirs[q * 3 + 2] * sp;
+          inst[o + 7] = (n + 2) * T - jit * T - tb; inst[o + 8] = n + 1; inst[o + 9] = 0; inst[o + 10] = sd;
+          let lin = n === 0 ? sd * 7.13 : inst[po + 11] + dl; lin -= Math.floor(lin); inst[o + 11] = lin;
+          inst[o + 12] = n + 1; inst[o + 13] = 0; par[count] = gs + i;
+          nl[count - start] = exact ? off[lidx[i]] + q : -1;
+          count++;
+        }
+        if (dropped) inst[po + 13] = 1;
+      }
+      const got = count - start;
+      if (!exact && next <= EXACT_LIMIT) {              // 個体を区別する領域へ戻る：描く個体に論理番号を無作為に割り当て直す
+        let needI = got, w = 0;
+        for (let a = 0; a < next && needI > 0; a++) if (rngR() * (next - a) < needI) { nl[w++] = a; needI--; }
+      }
+      genStart.push(start); genCount.push(got); Zs.push(next); lidx = nl; Z = next; n++;
+      settle();
+    }
+    settle(); extend(0);
+    return out;
+  }
+  // ───────── §5 の数値ゲート（論理モデルだけで測る。ブラウザでも Node でも同じコード） ─────────
+  function slopeLog(y, a, b) {                          // ln y を n ∈ [a, b] で最小二乗
+    let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let x = a; x <= b; x++) { if (!(y[x] > 0)) continue; const v = Math.log(y[x]); n++; sx += x; sy += v; sxx += x * x; sxy += x * v; }
+    const slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+    return { slope, intercept: (sy - slope * sx) / n, points: n };
+  }
+  function gates(o = {}) {
+    const seed = o.seed ?? DEFAULT_SEED, R = o.R ?? 1000, out = { seed, R };
+    {                                                   // (1) 絶滅確率の一致 と (3) 増え方の一致：サンプル宣言分布 m = 1.25
+      const P = makeParams({ seed, dist: 'super', nMax: 30 }), th = P.theory, s = runTrials(P, R), sig = Math.sqrt(th.q * (1 - th.q) / R);
+      out.extinction = { dist: P.dist, m: th.m, q: th.q, qN: th.qN, truncBias: th.truncBias, nMax: P.nMax, extinct: s.extinct, rate: s.rate,
+        sigma: sig, tol: 2.5 * sig, dev: s.rate - th.q, z: (s.rate - th.q) / sig, maxZ: s.maxZ,
+        pass: Math.abs(s.rate - th.q) <= 2.5 * sig && th.truncBias < 1e-4 };
+      const all = Array.from(s.sumZ, (v) => v / R), surv = Array.from(s.sumZ, (v, n) => v / s.alive[n]), ln = Math.log(th.m), tol = R >= 1000 ? 0.03 : 0.05;
+      const w = (y, a, b) => { const r = slopeLog(y, a, b); return { window: [a, b], slope: r.slope, rel: r.slope / ln - 1, intercept: r.intercept }; };
+      const a1 = w(all, 5, 20), a2 = w(all, 10, 25), s2 = w(surv, 10, 25);
+      out.growth = { lnM: ln, tol, all_5_20: a1, all_10_25: a2,
+        survivors_10_25: Object.assign(s2, { interceptRatio: Math.exp(s2.intercept), expectRatio: 1 / (1 - th.q) }),
+        table: [0, 5, 10, 15, 20, 25, 30].map((n) => ({ n, meanAll: all[n], theory: Math.pow(th.m, n), ratio: all[n] / Math.pow(th.m, n), alive: s.alive[n], meanSurvivors: surv[n] })),
+        pass: Math.abs(a1.rel) <= tol && Math.abs(a2.rel) <= tol };
+    }
+    let subAlive30 = 0;
+    {                                                   // (2) 亜臨界 m = 0.8：N_max = 50 以内に全試行が絶滅
+      const P = makeParams({ seed, dist: 'sub', nMax: 50 }), th = P.theory, s = runTrials(P, R); let last = 0;
+      for (let n = 0; n <= P.nMax; n++) if (s.alive[n] > 0) last = n;
+      subAlive30 = s.alive[30];
+      out.subcritical = { dist: P.dist, m: th.m, q: th.q, nMax: P.nMax, survivalTheoryAtNmax: 1 - th.qN, survivalTheoryAt30: 1 - th.qSeq1[30],
+        extinct: s.extinct, longestGen: last + 1, aliveAt30: s.alive[30], maxZ: s.maxZ, pass: s.extinct === R && 1 - th.qN < 1e-5 };
+    }
+    {                                                   // (4) 臨界 m = 1
+      const P = makeParams({ seed, dist: 'crit', nMax: 30 }), th = P.theory, s = runTrials(P, R), a30 = s.alive[30] / R, t30 = 1 - th.qSeq1[30];
+      let worst = 0, worstN = 0, lo = Infinity, hi = -Infinity;
+      for (let n = 1; n <= 30; n++) { const mz = s.sumZ[n] / R, z = (mz - 1) / Math.sqrt(n * th.variance / R); lo = Math.min(lo, mz); hi = Math.max(hi, mz); if (Math.abs(z) > Math.abs(worst)) { worst = z; worstN = n; } }
+      const pb = (s.alive[30] + subAlive30) / (2 * R), zDiff = (a30 - subAlive30 / R) / Math.sqrt(Math.max(1e-12, pb * (1 - pb) * 2 / R));
+      out.critical = { dist: P.dist, m: th.m, variance: th.variance, q: th.q, expectedAt30: th.expected(30), aliveAt30: s.alive[30], survivalAt30: a30,
+        survivalTheoryAt30: t30, survivalZ: (a30 - t30) / Math.sqrt(t30 * (1 - t30) / R), subAliveAt30: subAlive30, zVersusSub: zDiff,
+        meanZmin: lo, meanZmax: hi, meanZat30: s.sumZ[30] / R, worstMeanZ: { n: worstN, z: worst },
+        pass: th.q === 1 && th.expected(30) === 1 && zDiff > 3 && Math.abs(worst) <= 3.5 };
+    }
+    out.pass = out.extinction.pass && out.growth.pass && out.subcritical.pass && out.critical.pass;
+    return out;
+  }
+
+  return { EXACT_LIMIT, FLOAT_LIMIT, DEFAULT_SEED, STRIDE, PRESETS, MOT, HOLD_EXT, HOLD_SURV,
+    makeRng, normDist, cdfOf, mean, variance, G, regimeOf, tiltToMean, extinctionProb, qSeq, autoNmax, theory,
+    binomial, stepGen, makeParams, runTrial, trialZs, runTrials, ensureSlots, slotAt, trialStart, timeOfGen, getState,
+    buildTrial, slopeLog, gates, hash32 };
+})();
+/*CORE-END*/
+
+// ═════════════════════════════ §2 描画（論理コアの結果を受け取って描くだけ） ═════════════════════════════
+const $ = (id) => document.getElementById(id);
+const canvas = $('gl'), STRIDE = Core.STRIDE, FOV = 38, TANV = Math.tan(FOV * Math.PI / 360);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.toneMapping = THREE.NoToneMapping;         // 階調圧縮は下の tonePass（色相を保つ自前のカーブ）で行う
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(FOV, window.innerWidth / window.innerHeight, 0.5, 4000);
+
+// 世代 → 色（線形 RGB）。世代が深いほど 金 → 橙 → 紅 → 紫 → 青 → 水色
+const RAMP = [[0, 1.0, 0.80, 0.42], [5, 1.0, 0.46, 0.12], [11, 1.0, 0.18, 0.26], [18, 0.85, 0.16, 0.85], [26, 0.36, 0.22, 1.0], [36, 0.06, 0.50, 1.0], [48, 0.10, 0.95, 0.75], [62, 0.70, 1.0, 0.45]];
+const g3 = (s) => `vec3(${s[1].toFixed(3)}, ${s[2].toFixed(3)}, ${s[3].toFixed(3)})`;
+const RAMP_GLSL = `vec3 ramp(float g) {\n  vec3 c = ${g3(RAMP[0])};\n` + RAMP.slice(1).map((s, i) => `  c = mix(c, ${g3(s)}, smoothstep(${RAMP[i][0].toFixed(1)}, ${s[0].toFixed(1)}, g));`).join('\n') + '\n  return c;\n}';
+function rampCss(g) {                                   // HUD 用（sRGB の近似）
+  let c = RAMP[0].slice(1);
+  for (let i = 1; i < RAMP.length; i++) { let x = Math.min(1, Math.max(0, (g - RAMP[i - 1][0]) / (RAMP[i][0] - RAMP[i - 1][0]))); x = x * x * (3 - 2 * x); c = c.map((v, k) => v + (RAMP[i][k + 1] - v) * x); }
+  return `rgb(${c.map((v) => Math.round(255 * Math.pow(Math.min(1, v), 1 / 2.2))).join(',')})`;
+}
+
+const U = { uT: { value: 0 }, uGen: { value: 0 }, uD: { value: 4 }, uRise: { value: 1.3 }, uGenT: { value: 0.8 }, uFade: { value: 1 }, uDens: { value: 1 },
+  uProjY: { value: 1000 }, uRes: { value: new THREE.Vector2(1, 1) },
+  uLive: { value: 1 }, uGain: { value: new THREE.Vector4(1.7, 0.55, 1.5, 0.30) } };   // uGain = 軌跡の熱, 残り火, 光点, 白さ
+const GLSL_COMMON = /* glsl */ `
+  attribute vec4 aP0T;   // 出発点, 出発時刻
+  attribute vec4 aV0L;   // 初速, 寿命
+  attribute vec4 aGKS;   // 世代, 子の数 k, 乱数, 家系の色相
+  attribute vec2 aDC;    // 描いている子孫の最大世代, 間引きあり
+  uniform float uT, uGen, uD, uRise, uGenT, uFade, uDens, uProjY, uLive;
+  uniform vec4 uGain;
+  uniform vec2 uRes;
+  ${RAMP_GLSL}
+  vec3 baseColor() { float h = 6.2831853 * aGKS.w; return ramp(aGKS.x) * (1.0 + 0.22 * vec3(cos(h), cos(h + 2.094), cos(h + 4.189))); }
+  // 閉形式の軌道：抗力で減速する噴き出し + 一定の上昇。時刻だけの関数なので、どの時刻へ飛んでも同じ絵になる
+  vec3 pathPos(float a, float ex) { return aP0T.xyz + aV0L.xyz * ((1.0 - ex) / uD) + vec3(0.0, uRise * a, 0.0); }
+`;
+const RIBBON_VS = GLSL_COMMON + /* glsl */ `
+  attribute vec2 aSeg;   // x: 0 = 先頭 … 1 = 出発点, y: 帯の左右 ±1
+  varying vec3 vCol; varying vec3 vHot; varying vec2 vS;
+  void main() {
+    float age = uT - aP0T.w, life = aV0L.w;
+    vS = vec2(aSeg.y, 0.0); vCol = vec3(0.0); vHot = vec3(0.0);
+    if (age <= 0.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+    float ah = min(age, life), a = ah * (1.0 - aSeg.x), ex = exp(-uD * a);
+    vec3 P = pathPos(a, ex), V = aV0L.xyz * ex + vec3(0.0, uRise, 0.0);
+    float hot = exp(-(age - a) / (0.24 * uGenT));                       // 通過してからの時間で冷める
+    float x = uGen - (aDC.x + 1.0);                                      // 子孫が途絶えてからの世代数
+    float ember = x <= 0.0 ? 1.0 : (aDC.y > 0.5 ? 0.25 + 0.75 * exp(-x / 7.0) : exp(-x / 0.8));
+    float fl = 0.88 + 0.12 * sin(uT * (3.0 + 5.0 * aGKS.z) / uGenT + 40.0 * aGKS.z + a * 9.0);
+    vec3 base = baseColor();
+    float gain = uFade;
+    vHot = mix(base, vec3(1.0, 0.93, 0.80), uGain.w) * hot * uGain.x * uLive * gain;
+    vCol = (base * ember * uGain.y * fl + mix(base, vec3(dot(base, vec3(0.33))), 0.7) * 0.06 * (1.0 - ember)) * uDens * gain;
+    vS.y = a / uGenT * 46.0 + aGKS.z * 31.0;                              // 軌跡に沿ったきらめきの位相
+    float w = mix(0.034, 0.070, hot);
+    vec4 c0 = projectionMatrix * viewMatrix * vec4(P, 1.0), c1 = projectionMatrix * viewMatrix * vec4(P + V * (0.02 * uGenT), 1.0);
+    vec2 d = (c1.xy / c1.w - c0.xy / c0.w) * uRes; float dl = length(d); d = dl > 1e-5 ? d / dl : vec2(0.0, 1.0);
+    float hw = w * uProjY / max(c0.w, 0.01), mn = 0.8;                  // 細すぎる帯は幅を保って明るさで痩せさせる
+    if (hw < mn) { vCol *= hw / mn; vHot *= hw / mn; hw = mn; }
+    hw = min(hw, mix(0.0017, 0.0044, hot) * uRes.y);                    // 近景でも棒にならないよう太さに上限
+    c0.xy += vec2(-d.y, d.x) * aSeg.y * hw * 2.0 / uRes * c0.w;
+    gl_Position = c0;
+  }`;
+const RIBBON_FS = /* glsl */ `
+  varying vec3 vCol; varying vec3 vHot; varying vec2 vS;
+  void main() { float f = 1.0 - vS.x * vS.x, s = 0.5 + 0.5 * sin(vS.y); gl_FragColor = vec4((vCol + vHot * (0.45 + 1.5 * s * s * s)) * f * f, 1.0); }`;
+const HEAD_VS = GLSL_COMMON + /* glsl */ `
+  attribute vec2 aCorner;
+  varying vec3 vCol; varying vec3 vUv;
+  void main() {
+    float age = uT - aP0T.w, life = aV0L.w, k = aGKS.y, sd = aGKS.z;
+    vUv = vec3(aCorner, 0.0); vCol = vec3(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    if (age <= 0.0) return;
+    float ah = min(age, life), ex = exp(-uD * ah), size = 0.0, I = 0.0;
+    vec3 P = pathPos(ah, ex), base = baseColor(), col = base; float core = 0.0;
+    if (age <= life) {                                                   // 飛んでいる粒子
+      float born = exp(-age / (0.10 * uGenT)), tw = 0.78 + 0.22 * sin(uT * (14.0 + 22.0 * sd) / uGenT + sd * 97.0);
+      size = 0.17 * (1.0 + 1.2 * born); I = (1.0 + 1.6 * born) * tw * uGain.z * uLive; core = 0.9;
+    } else {
+      float af = (age - life) / uGenT;
+      if (k < 0.5) {                                                     // 子なし：燃え尽きて落ちる
+        vec3 V = aV0L.xyz * ex + vec3(0.0, uRise, 0.0);
+        P += V * af * uGenT * 0.4 - vec3(0.0, 1.5 * af * af, 0.0);
+        float d = exp(-af / 0.42); size = 0.07 + 0.08 * d; I = 1.3 * d * step(af, 2.2) * uGain.z * uLive; col = mix(base, vec3(1.0, 0.22, 0.06), 0.8);
+      } else if (k > 1.5) {                                              // 分裂の閃光（子の数に比例）
+        float d = exp(-af / 0.11); size = 0.22 + 0.11 * k; I = 1.2 * (k - 1.0) * d * step(af, 0.8) * uGain.z * uLive; core = 1.0;
+      }
+    }
+    I *= uFade;
+    if (I < 0.003) return;
+    vec4 c = projectionMatrix * viewMatrix * vec4(P, 1.0);
+    float px = size * uProjY / max(c.w, 0.01), mn = 1.6;
+    if (px < mn) { I *= (px / mn) * (px / mn); px = mn; }
+    px = min(px, 0.017 * uRes.y);
+    vCol = col * I; vUv.z = core;
+    c.xy += aCorner * px * 2.0 / uRes * c.w;
+    gl_Position = c;
+  }`;
+const HEAD_FS = /* glsl */ `
+  varying vec3 vCol; varying vec3 vUv;
+  void main() { float d2 = dot(vUv.xy, vUv.xy); if (d2 > 1.0) discard;
+    float f = exp(-d2 * 8.0) + 0.30 * exp(-d2 * 2.4) * (1.0 - d2), l = max(vCol.r, max(vCol.g, vCol.b));
+    gl_FragColor = vec4(vCol * f + vec3(1.0, 0.96, 0.90) * l * vUv.z * exp(-d2 * 26.0), 1.0); }`;
+
+// 火花：分裂（k ≥ 2）の瞬間に飛び散る短命の飾りと、子なし（k = 0）の燃えかす。個体ではない（個体は光点と軌跡）
+const SPARKS = 9;
+const SPARK_VS = GLSL_COMMON + /* glsl */ `
+  attribute vec3 aSpark;   // xy: 四隅, z: 火花の番号
+  varying vec3 vCol; varying vec2 vUv;
+  float hh(float a, float b) { return fract(sin(a * 91.7 + b * 12.9898 + 0.37) * 43758.5453); }
+  void main() {
+    float age = uT - aP0T.w, life = aV0L.w, k = aGKS.y, af = (age - life) / uGenT;
+    vUv = aSpark.xy; vCol = vec3(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    if (af <= 0.0 || af > 0.75 || (k > 0.5 && k < 1.5)) return;
+    float h1 = hh(aGKS.z, aSpark.z), h2 = hh(aGKS.z + 0.31, aSpark.z + 3.0), h3 = hh(aGKS.z + 0.73, aSpark.z + 7.0);
+    float cz = 2.0 * h1 - 1.0, ph = 6.2831853 * h2, sz = sqrt(1.0 - cz * cz), dead = step(k, 0.5);
+    vec3 dir = vec3(sz * cos(ph), cz, sz * sin(ph));
+    float sp = mix(1.5 + 0.45 * k, 0.55, dead) * (0.45 + 0.9 * h3), ex = exp(-uD * life);
+    vec3 P0 = pathPos(life, ex);
+    float a1 = af, a0 = max(0.0, af - 0.11);
+    vec3 Ph = P0 + dir * sp * (1.0 - exp(-5.0 * a1)) / 5.0 * 3.0 - vec3(0.0, mix(1.1, 2.2, dead) * a1 * a1, 0.0);
+    vec3 Pt = P0 + dir * sp * (1.0 - exp(-5.0 * a0)) / 5.0 * 3.0 - vec3(0.0, mix(1.1, 2.2, dead) * a0 * a0, 0.0);
+    float I = mix(1.5, 1.0, dead) * exp(-af / 0.2) * (0.55 + 0.45 * step(0.35, fract(af * 11.0 + h3 * 5.0))) * uGain.z * uLive * uFade;
+    if (I < 0.004) return;
+    vec4 ch = projectionMatrix * viewMatrix * vec4(Ph, 1.0), ct = projectionMatrix * viewMatrix * vec4(Pt, 1.0);
+    vec2 d = (ch.xy / ch.w - ct.xy / ct.w) * uRes; float dl = length(d); d = dl > 1e-4 ? d / dl : vec2(0.0, 1.0);
+    float px = clamp(0.020 * uProjY / max(ch.w, 0.01), 0.9, 0.0022 * uRes.y);
+    vec4 c = mix(ct, ch, aSpark.x * 0.5 + 0.5);
+    c.xy += (vec2(-d.y, d.x) * aSpark.y + d * aSpark.x) * px * 2.0 / uRes * c.w;
+    vCol = mix(mix(baseColor(), vec3(1.0, 0.85, 0.55), 0.45), vec3(1.0, 0.25, 0.07), dead * 0.8) * I;
+    gl_Position = c;
+  }`;
+const SPARK_FS = /* glsl */ `
+  varying vec3 vCol; varying vec2 vUv;
+  void main() { float f = (1.0 - vUv.y * vUv.y) * (0.35 + 0.65 * (vUv.x * 0.5 + 0.5)) * (1.0 - smoothstep(0.7, 1.0, abs(vUv.x))); gl_FragColor = vec4(vCol * f * f, 1.0); }`;
+
+// 帯（軌跡）は試行の全インスタンス、頭（光点）と火花は直近数世代だけの小さなバッファを使う
+const SEGS = 6;
+const ribbonGeo = new THREE.InstancedBufferGeometry(), headGeo = new THREE.InstancedBufferGeometry(), sparkGeo = new THREE.InstancedBufferGeometry();
+{
+  const seg = [], idx = [];
+  for (let i = 0; i <= SEGS; i++) { seg.push(i / SEGS, -1, i / SEGS, 1); if (i < SEGS) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } }
+  ribbonGeo.setAttribute('aSeg', new THREE.BufferAttribute(new Float32Array(seg), 2)); ribbonGeo.setIndex(idx);
+  headGeo.setAttribute('aCorner', new THREE.BufferAttribute(new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]), 2)); headGeo.setIndex([0, 1, 2, 0, 2, 3]);
+  const sp = [], si = [];
+  for (let i = 0; i < SPARKS; i++) { sp.push(-1, -1, i, 1, -1, i, 1, 1, i, -1, 1, i); const a = i * 4; si.push(a, a + 1, a + 2, a, a + 2, a + 3); }
+  sparkGeo.setAttribute('aSpark', new THREE.BufferAttribute(new Float32Array(sp), 3)); sparkGeo.setIndex(si);
+}
+const gfx = { all: { cap: 0, buf: null, geos: [ribbonGeo] }, recent: { cap: 0, buf: null, geos: [headGeo, sparkGeo] }, key: '', recentKey: '', trial: null };
+function ensureCapacity(slot, n) {
+  if (n <= slot.cap) return;
+  slot.cap = Math.max(4096, Math.ceil(n * 1.3));
+  for (const g of slot.geos) g.dispose();              // 古い GPU バッファを解放してから差し替える
+  slot.buf = new THREE.InstancedInterleavedBuffer(new Float32Array(slot.cap * STRIDE), STRIDE, 1); slot.buf.setUsage(THREE.DynamicDrawUsage);
+  for (const g of slot.geos) {
+    g.setAttribute('aP0T', new THREE.InterleavedBufferAttribute(slot.buf, 4, 0)); g.setAttribute('aV0L', new THREE.InterleavedBufferAttribute(slot.buf, 4, 4));
+    g.setAttribute('aGKS', new THREE.InterleavedBufferAttribute(slot.buf, 4, 8)); g.setAttribute('aDC', new THREE.InterleavedBufferAttribute(slot.buf, 2, 12));
+  }
+}
+function upload(slot, data, n) {
+  ensureCapacity(slot, n); slot.buf.array.set(data); slot.buf.clearUpdateRanges(); slot.buf.addUpdateRange(0, Math.max(1, n) * STRIDE); slot.buf.needsUpdate = true;
+}
+function loadTrial(P, j, upto) {                         // 第 upto 世代まで作って（作ってあればそのまま）GPU へ
+  const b = Core.buildTrial(P, j, upto), key = P.key + '#' + j + '@' + b.version; if (gfx.key === key) return b;
+  upload(gfx.all, b.inst, b.count);
+  gfx.key = key; gfx.recentKey = ''; gfx.trial = b; return b;
+}
+function loadRecent(tr, g) {                             // 光点と火花が要るのは第 g−3 〜 g+1 世代だけ
+  const key = gfx.key + ':' + g; if (gfx.recentKey === key) return headGeo.instanceCount;
+  const a = Math.max(0, g - 3), b = Math.min(tr.built, g + 1), s0 = tr.genStart[a], n = tr.genStart[b] + tr.genCount[b] - s0;
+  upload(gfx.recent, tr.inst.subarray(s0 * STRIDE, (s0 + n) * STRIDE), n);
+  gfx.recentKey = key; headGeo.instanceCount = sparkGeo.instanceCount = n; return n;
+}
+const particleMat = (vs, fs) => new THREE.ShaderMaterial({ uniforms: U, vertexShader: vs, fragmentShader: fs, blending: THREE.AdditiveBlending, transparent: true, depthTest: false, depthWrite: false });
+for (const [geo, vs, fs, order] of [[ribbonGeo, RIBBON_VS, RIBBON_FS, 3], [sparkGeo, SPARK_VS, SPARK_FS, 4], [headGeo, HEAD_VS, HEAD_FS, 5]]) {
+  const m = new THREE.Mesh(geo, particleMat(vs, fs)); m.frustumCulled = false; m.renderOrder = order; m.matrixAutoUpdate = false; scene.add(m);
+}
+
+// 夜空（星は方向のハッシュで決まる）と、水面のような地面
+const HORIZON = 'vec3(0.011, 0.016, 0.040)';
+const sky = new THREE.Mesh(new THREE.SphereGeometry(2000, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthTest: false, depthWrite: false, transparent: true,
+  vertexShader: /* glsl */ `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0); }`,
+  fragmentShader: /* glsl */ `varying vec3 vDir;
+    float h31(vec3 p) { p = fract(p * vec3(443.897, 441.423, 437.195)); p += dot(p, p.yzx + 19.19); return fract((p.x + p.y) * p.z); }
+    void main() { vec3 d = normalize(vDir); float h = max(d.y, 0.0);
+      vec3 col = mix(${HORIZON}, vec3(0.002, 0.003, 0.010), pow(h, 0.40));
+      vec3 q = d * 330.0, c = floor(q); float r = h31(c);
+      if (r > 0.9925) col += vec3(0.72, 0.80, 1.0) * smoothstep(0.34, 0.0, length(fract(q) - 0.5)) * (0.04 + 0.34 * pow(h31(c + 7.0), 3.0)) * smoothstep(0.0, 0.15, d.y);
+      gl_FragColor = vec4(col, 1.0); }` }));
+sky.renderOrder = 0; sky.frustumCulled = false; scene.add(sky);
+const groundU = { uGlow: { value: new THREE.Color(0, 0, 0) }, uSpread: { value: 30 } };
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), new THREE.ShaderMaterial({ uniforms: groundU, depthTest: false, depthWrite: false, transparent: true,
+  vertexShader: /* glsl */ `varying vec3 vW; void main() { vW = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.0); }`,
+  fragmentShader: /* glsl */ `varying vec3 vW; uniform vec3 uGlow; uniform float uSpread;
+    void main() { float r = length(vW.xz);
+      vec3 col = mix(vec3(0.004, 0.006, 0.015), vec3(0.008, 0.012, 0.030), exp(-r / 60.0));
+      float aa = fwidth(r) * 1.3 + 0.012, ring = abs(fract(r / 5.0 + 0.5) - 0.5) * 5.0;       // 5 単位ごとの同心円
+      col += vec3(0.022, 0.032, 0.075) * (1.0 - smoothstep(0.0, aa, ring)) * exp(-r / 70.0);
+      col += uGlow * (0.050 * exp(-r * r / uSpread) + 0.10 * exp(-r * r / 0.5));                // 花火の照り返しと発射点
+      col = mix(col, ${HORIZON}, 1.0 - exp(-r / 420.0));
+      gl_FragColor = vec4(col, 1.0); }` }));
+ground.rotation.x = -Math.PI / 2; ground.renderOrder = 1; ground.frustumCulled = false; ground.updateMatrix(); ground.updateMatrixWorld(); scene.add(ground);
+
+// 後処理：HDR で加算合成 → 色相を保つ階調圧縮 → ブルーム → sRGB 変換（OutputPass）
+// 粒子が何千も重なる所を ACES などに通すと白く飛んで世代の色が消える。最大チャンネルに Reinhard を掛けて
+// 色相と彩度を保ち、極端に明るい芯だけ白へ寄せる。ブルームは圧縮後に掛けるので光暈が際限なく広がらない
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType }));
+composer.addPass(new RenderPass(scene, camera));
+const tonePass = new ShaderPass({ uniforms: { tDiffuse: { value: null }, uExposure: { value: 1.0 }, uWhite: { value: new THREE.Vector2(12.0, 140.0) } },
+  vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */ `uniform sampler2D tDiffuse; uniform float uExposure; uniform vec2 uWhite; varying vec2 vUv;
+    void main() { vec3 c = max(texture2D(tDiffuse, vUv).rgb, 0.0) * uExposure; float L = max(c.r, max(c.g, c.b)), Lm = L / (1.0 + L);
+      vec3 o = c * (Lm / max(L, 1e-5)); o = mix(o, vec3(Lm), 0.8 * smoothstep(uWhite.x, uWhite.y, L)); gl_FragColor = vec4(o * 0.86, 1.0); }` });
+composer.addPass(tonePass);
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.5, 0.32, 0.2);
+composer.addPass(bloom); composer.addPass(new OutputPass());
+const view = { w: 0, h: 0, dpr: 0, fixed: null };       // fixed = TB で指定した固定サイズ
+function applySize() {
+  const w = view.fixed ? view.fixed[0] : window.innerWidth, h = view.fixed ? view.fixed[1] : window.innerHeight;
+  const dpr = view.fixed ? view.fixed[2] : Math.min(window.devicePixelRatio || 1, 2);
+  if (w === view.w && h === view.h && dpr === view.dpr) return;
+  view.w = w; view.h = h; view.dpr = dpr;
+  renderer.setPixelRatio(dpr); renderer.setSize(w, h, false); composer.setPixelRatio(dpr); composer.setSize(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  U.uRes.value.set(w * dpr, h * dpr); U.uProjY.value = camera.projectionMatrix.elements[5] * h * dpr * 0.5;
+}
+
+// カメラ：試行内の時刻だけで決まる自動フレーミング（＋利用者のドラッグ分）
+const smooth = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+const userCam = { az: 0, el: 0, zoom: 1 };
+function topHeight(g) { const M = Core.MOT; return g < 1 ? M.launch * (0.3 + 0.7 * Math.max(0, g)) : M.launch + (g - 1) * M.rise; }
+function frameFor(P, j, tau) {                          // 画面に収めたい高さと半幅
+  const S = P.slots, T = P.genTime, cap = (jj) => S.endGen[jj] + (S.ext[jj] ? 0 : 0.8);
+  let g = Math.min(tau / T, cap(j));
+  if (j > 0 && tau < 1.8) g += (cap(j - 1) - g) * (1 - smooth(tau / 1.8));    // 前の試行の構図から滑らかに戻る
+  return { V: Math.max(9.5, topHeight(g) * 1.14 + 3.4), W: 3.4 + 1.55 * Math.sqrt(Math.max(0, g)) };
+}
+const camTmp = new THREE.Vector3();
+function placeCamera(f, az, useUser) {                   // f.V = 収めたい高さ, f.W = 半幅（Hv, yT を直接指定してもよい）
+  const Hv = f.Hv ?? Math.max(1.1 * f.V, 2.2 * f.W / camera.aspect), yT = f.yT ?? 0.396 * f.V;   // 根元は下端から約 14 %
+  const dist = Hv * 0.5 / TANV * (useUser ? userCam.zoom : 1);
+  const el = -0.10 + (useUser ? userCam.el : 0), a = az + (useUser ? userCam.az : 0);
+  camera.position.set(Math.sin(a) * Math.cos(el) * dist, Math.max(0.6, yT + Math.sin(el) * dist), Math.cos(a) * Math.cos(el) * dist);
+  camera.lookAt(camTmp.set(0, yT, 0)); camera.updateMatrixWorld();
+}
+
+// 1 フレーム描く。st は Core.getState の結果（論理の真値）。描画側は時刻と試行番号しか見ない
+const glowCol = new THREE.Color();
+function drawScene(P, st, tAbs, o = {}) {
+  applySize();
+  const T = P.genTime, tau = st.tau, endGen = st.endGen, dies = st.extinctGen >= 0;      // 終了世代と絶滅かどうかは論理モデルから
+  const upto = Math.min(st.gen + 1, endGen), tr = loadTrial(P, st.trial, upto);            // 次の世代まで作ってあれば足りる
+  const nInst = tr.genStart[upto] + tr.genCount[upto], live = tr.genCount[st.gen];
+  ribbonGeo.instanceCount = nInst; loadRecent(tr, st.gen);
+  const D = Core.MOT.drag / T;
+  U.uT.value = tau; U.uGenT.value = T; U.uD.value = D; U.uRise.value = Core.MOT.rise / T;
+  U.uGen.value = st.phase === 'survived' || (!dies && tau / T > endGen) ? Math.min(tau / T, endGen + 0.5) : tau / T;
+  U.uFade.value = o.noFade ? 1 : 1 - smooth((tau - (st.trialEnd - st.trialStart - 0.75)) / 0.65);
+  U.uDens.value = Math.pow(4000 / Math.max(4000, nInst), 0.72) * Math.pow(30000 / Math.max(30000, nInst), 0.55);   // 軌跡が重なるほど 1 本を暗く
+  U.uLive.value = Math.pow(300 / Math.max(300, live), 0.6);
+  const f = o.frame || frameFor(P, st.trial, tau);
+  placeCamera(f, o.az ?? (0.55 + 0.085 * tAbs), !o.fixedCam); tonePass.uniforms.uExposure.value = o.exposure ?? 1;
+  const c = RAMP_AT(st.gen), lum = Math.min(1, Math.log2(1 + live) / 9) * U.uFade.value * (st.phase === 'extinct' ? Math.exp(-(tau - endGen * T) * 2) : 1);
+  groundU.uGlow.value.setRGB(c[0] * lum, c[1] * lum, c[2] * lum); groundU.uSpread.value = 20 + (f.W || 10) * (f.W || 10) * 1.5;
+  renderer.info.reset(); composer.render();
+  return { instances: nInst, drawn: live };
+}
+function RAMP_AT(g) { let c = RAMP[0].slice(1); for (let i = 1; i < RAMP.length; i++) { const x = smooth((g - RAMP[i - 1][0]) / (RAMP[i][0] - RAMP[i - 1][0])); c = c.map((v, k) => v + (RAMP[i][k + 1] - v) * x); } return c; }
+
+// ═════════════════════════════ §3 状態・HUD・操作 ═════════════════════════════
+const app = { P: Core.makeParams(), t: 0, playing: false, speed: 1, title: true, ui: true, external: false, branch: false, st: null, info: null, titleClock: 0 };
+// タイトル背景：既定シードの超臨界分布で、30 世代まで生き残り Z_30 ≥ 2500 に育った最初の試行を固定場面として使う
+const TITLE = (() => {
+  const P = Core.makeParams({ dist: 'super', seed: Core.DEFAULT_SEED, nMax: 30 }); let j = 0;
+  for (; j < 5000; j++) { const r = Core.runTrial(P, j, true); if (!r.extinct && r.Zs[30] >= 2500) break; }
+  return { P, j, tau: 29.55 * P.genTime };
+})();
+const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+function fmtZ(z) {
+  if (!(z >= 1e7)) return Math.round(z).toLocaleString('en-US');
+  const e = Math.floor(Math.log10(z)); return (z / Math.pow(10, e)).toFixed(2) + '×10' + String(e).split('').map((d) => SUP[+d]).join('');
+}
+const fmtP = (p) => (p >= 0.99995 ? '1.0000' : p < 5e-5 && p > 0 ? p.toExponential(1) : p.toFixed(4));
+const pct = (x) => (isFinite(x) ? (100 * x).toFixed(1) + ' %' : '—');
+const setText = (el, s) => { if (el._s !== s) { el._s = s; el.textContent = s; } };
+const el = {}; for (const id of ['mVal', 'regime', 'mSl', 'mOut', 'z0v', 'nmaxV', 'thQ', 'thQN', 'thE', 'thEl', 'thVar', 'trNo', 'trPhase', 'genV', 'zV', 'drawnV', 'thinV', 'expV', 'stRate', 'stCnt', 'stQ', 'stDev', 'stSurv', 'stSurvT',
+  'banner', 'genGrad', 'genMark', 'genMax', 'bPlay', 'branch', 'hud', 'title', 'cvZ', 'cvC']) el[id] = $(id);
+const pkIn = [...document.querySelectorAll('#pk input')], pkOut = [...document.querySelectorAll('#pk output')];
+const REG = { sub: ['亜臨界 m < 1', 'var(--sub)'], crit: ['臨界 m = 1', 'var(--crit)'], super: ['超臨界 m > 1', 'var(--super)'] };
+const fill = (inp, c) => { inp.style.setProperty('--v', (100 * (inp.value - inp.min) / (inp.max - inp.min)).toFixed(1) + '%'); if (c) inp.style.setProperty('--c', c); };
+
+function syncParamsUi() {                                // 分布・理論値など、パラメータだけで決まる表示
+  const P = app.P, th = P.theory, [label, color] = REG[th.regime];
+  setText(el.mVal, th.m.toFixed(3)); setText(el.regime, label); el.regime.className = 'chip ' + th.regime;
+  if (document.activeElement !== el.mSl) el.mSl.value = th.m; setText(el.mOut, th.m.toFixed(2)); fill(el.mSl, color);
+  P.dist.forEach((p, k) => { if (document.activeElement !== pkIn[k]) pkIn[k].value = p; setText(pkOut[k], p.toFixed(3)); fill(pkIn[k], rampCss(k * 9)); });
+  setText(el.z0v, String(P.z0)); setText(el.nmaxV, String(P.nMax)); setText(el.genMax, '世代 ' + P.nMax);
+  setText(el.thQ, fmtP(th.q) + (P.z0 > 1 ? `（= ${fmtP(th.q1)}${SUP[P.z0] || '^' + P.z0}）` : '')); setText(el.thQN, fmtP(th.qN)); setText(el.thVar, th.variance.toFixed(3)); setText(el.stQ, pct(th.qN));
+  el.genGrad.style.background = `linear-gradient(90deg, ${Array.from({ length: 13 }, (_, i) => rampCss(i * P.nMax / 12)).join(',')})`;
+  for (const b of document.querySelectorAll('[data-preset]')) b.classList.toggle('on', Core.PRESETS[b.dataset.preset].every((v, k) => Math.abs(v - P.dist[k]) < 1e-9));
+  setText(el.branch, app.branch ? '対話ブランチ（リセットで戻る）' : '決定論タイムライン');
+  charts.key = '';
+}
+
+// ───────── グラフ（2D キャンバス。表示専用） ─────────
+const charts = { key: '' };
+function drawCharts(st) {
+  const P = app.P, key = P.key + '|' + st.trial + '|' + st.gen + '|' + st.trials; if (charts.key === key) return; charts.key = key;
+  const th = P.theory, N = P.nMax;
+  {                                                     // (a) この試行の Z_n（対数目盛）と期待値 Z_0 m^n、直前の試行
+    const cv = el.cvZ, c = cv.getContext('2d'), W = cv.width, H = cv.height, L = 70, R = 14, T = 16, B = 38;
+    let top = 2; for (let i = 0; i < 9; i++) { const z = Core.trialZs(P, Math.max(0, st.trial - i)); for (const v of z) if (v > 0) top = Math.max(top, Math.log10(v)); }
+    top = Math.min(Math.ceil(top + 0.15), 24); const lo = -0.75;
+    const X = (n) => L + (W - L - R) * n / N, Y = (z) => T + (H - T - B) * (1 - ((z > 0 ? Math.log10(z) : -0.5) - lo) / (top - lo));
+    c.clearRect(0, 0, W, H); c.font = '23px system-ui, sans-serif'; c.textBaseline = 'middle'; c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(255,255,255,.09)'; c.fillStyle = '#8e98b0'; c.lineWidth = 1; c.textAlign = 'right';
+    const stepY = top > 12 ? 4 : top > 6 ? 2 : 1;
+    for (let e = 0; e <= top; e += stepY) { c.beginPath(); c.moveTo(L, Y(10 ** e)); c.lineTo(W - R, Y(10 ** e)); c.stroke(); c.fillText(e < 4 ? String(10 ** e) : '10' + String(e).split('').map((d) => SUP[+d]).join(''), L - 8, Y(10 ** e)); }
+    c.fillText('0', L - 8, Y(0)); c.strokeStyle = 'rgba(255,255,255,.2)'; c.beginPath(); c.moveTo(L, Y(0)); c.lineTo(W - R, Y(0)); c.stroke();
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic'; const stepX = N > 120 ? 50 : N > 45 ? 20 : 10;
+    const axN = '世代 n（〜' + N + '）', axW = c.measureText(axN).width + 22;
+    for (let n = 0; n <= N; n += stepX) if (X(n) < W - R - axW) c.fillText(String(n), X(n), H - 10);
+    c.textAlign = 'right'; c.fillText(axN, W - R, H - 10);
+    c.save(); c.beginPath(); c.rect(L, T - 4, W - L - R, H - T - B + 8); c.clip();
+    c.setLineDash([7, 6]); c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 2; c.beginPath();
+    for (let n = 0; n <= N; n++) { const y = Y(Math.max(0.2, th.expected(n))); n ? c.lineTo(X(n), y) : c.moveTo(X(n), y); } c.stroke(); c.setLineDash([]);
+    for (let i = Math.min(8, st.trial); i >= 0; i--) {
+      const z = Core.trialZs(P, st.trial - i), cur = i === 0, upto = cur ? st.gen : z.length - 1;
+      c.strokeStyle = cur ? '#fff' : `rgba(160,180,230,${0.34 - i * 0.03})`; c.lineWidth = cur ? 3.2 : 1.5; c.beginPath();
+      for (let n = 0; n <= upto; n++) n ? c.lineTo(X(n), Y(z[n])) : c.moveTo(X(n), Y(z[n])); c.stroke();
+      if (cur) { c.fillStyle = rampCss(st.gen); c.beginPath(); c.arc(X(upto), Y(z[upto]), 7, 0, 7); c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 2; c.stroke(); }
+    }
+    c.restore(); c.fillStyle = '#c5cde0'; c.textAlign = 'left'; c.font = '21px system-ui, sans-serif';
+    c.fillText('━ この試行　┅ 期待値 ' + (P.z0 > 1 ? 'Z₀mⁿ' : 'mⁿ') + '　─ 直前の試行', L + 8, T + 16);
+  }
+  {                                                     // (b) 絶滅率の推移と理論値 q_N、±2σ の帯
+    const cv = el.cvC, c = cv.getContext('2d'), W = cv.width, H = cv.height, L = 70, R = 14, T = 44, B = 38, n = st.trials, cum = P.slots.cumExt, q = th.qN;
+    const xmax = Math.max(100, n), X = (k) => L + (W - L - R) * Math.log(k) / Math.log(xmax), Y = (r) => T + (H - T - B) * (1 - r);
+    c.clearRect(0, 0, W, H); c.font = '23px system-ui, sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right'; c.fillStyle = '#8e98b0'; c.strokeStyle = 'rgba(255,255,255,.09)'; c.lineWidth = 1;
+    for (const r of [0, 0.5, 1]) { c.beginPath(); c.moveTo(L, Y(r)); c.lineTo(W - R, Y(r)); c.stroke(); c.fillText(r * 100 + '%', L - 8, Y(r)); }
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    const axN = '試行数（〜' + xmax.toLocaleString('en-US') + '）', axW = c.measureText(axN).width + 22;
+    for (let k = 1; k <= xmax; k *= 10) if (X(k) < W - R - axW) c.fillText(String(k), X(k), H - 10);
+    c.textAlign = 'right'; c.fillText(axN, W - R, H - 10);
+    c.fillStyle = 'rgba(255,209,102,.16)'; c.beginPath();
+    for (let i = 0; i <= 60; i++) { const k = Math.pow(xmax, i / 60); c.lineTo(X(k), Y(Math.min(1, q + 2 * Math.sqrt(q * (1 - q) / k)))); }
+    for (let i = 60; i >= 0; i--) { const k = Math.pow(xmax, i / 60); c.lineTo(X(k), Y(Math.max(0, q - 2 * Math.sqrt(q * (1 - q) / k)))); } c.fill();
+    c.strokeStyle = '#ffd166'; c.lineWidth = 2; c.beginPath(); c.moveTo(L, Y(q)); c.lineTo(W - R, Y(q)); c.stroke();
+    if (n > 0) {
+      c.strokeStyle = '#fff'; c.lineWidth = 2.6; c.lineJoin = 'round'; c.beginPath(); let last = 0;
+      for (let i = 0; i <= 240; i++) { const k = Math.min(n, Math.max(1, Math.round(Math.pow(xmax, i / 240)))); if (k === last) continue; last = k; const y = Y(cum[k] / k); i && last > 1 ? c.lineTo(X(k), y) : c.moveTo(X(k), y); if (k === n) break; }
+      c.stroke(); c.fillStyle = '#fff'; c.beginPath(); c.arc(X(n), Y(cum[n] / n), 6, 0, 7); c.fill();
+    }
+    c.fillStyle = '#c5cde0'; c.textAlign = 'left'; c.font = '21px system-ui, sans-serif'; c.textBaseline = 'middle'; c.fillText('━ 実測の絶滅率', L + 8, 20); c.fillStyle = '#ffd166'; c.fillText('━ 理論 q_N（帯は ±2σ）', L + 200, 20);
+  }
+}
+
+function updateHud(st, info) {
+  const P = app.P, T = P.genTime, thin = info.drawn < st.Z;
+  setText(el.trNo, '#' + (st.trial + 1));
+  setText(el.trPhase, st.phase === 'run' ? '進行中' : st.phase === 'extinct' ? `絶滅（第 ${st.endGen} 世代）` : `生存（${P.nMax} 世代到達）`); el.trPhase.className = 'chip sm ' + st.phase;
+  setText(el.genV, String(st.gen)); setText(el.zV, fmtZ(st.Z)); setText(el.drawnV, fmtZ(info.drawn)); el.thinV.hidden = !thin;
+  if (thin) setText(el.thinV, `描画間引き中　1 / ${fmtZ(st.Z / Math.max(1, info.drawn))}`);
+  setText(el.expV, (P.z0 > 1 ? 'Z₀mⁿ = ' : 'mⁿ = ') + (st.expected >= 1e7 ? fmtZ(st.expected) : st.expected.toFixed(st.expected < 100 ? 2 : 0)));
+  setText(el.thEl, `世代 n = ${st.gen} の期待個体数 ${P.z0 > 1 ? 'Z₀' : ''}mⁿ`); setText(el.thE, st.expected >= 1e7 ? fmtZ(st.expected) : st.expected.toFixed(st.expected < 100 ? 3 : 0));
+  setText(el.stRate, pct(st.extinctRate)); setText(el.stCnt, `${st.extinctCount.toLocaleString('en-US')} / ${st.trials.toLocaleString('en-US')} 試行`);
+  setText(el.stDev, st.trials ? `差 ${(100 * (st.extinctRate - st.qN)).toFixed(1)} pt（${st.zScore >= 0 ? '+' : ''}${st.zScore.toFixed(2)}σ）` : '試行待ち');
+  setText(el.stSurv, pct(st.survivalRate)); setText(el.stSurvT, '理論 ' + pct(1 - st.qN));
+  el.genMark.style.left = (100 * Math.min(1, st.gen / P.nMax)).toFixed(2) + '%';
+  let big = '', small = '';
+  if (st.phase === 'extinct') { big = '絶　滅'; small = `第 ${st.endGen} 世代で Zₙ = 0　家系は途絶えた`; }
+  else if (st.phase === 'survived') { big = '生　存'; small = `打ち切りの ${P.nMax} 世代に到達　Zₙ = ${fmtZ(st.Z)}`; }
+  else if (st.tau < Math.min(1.5, T * 1.9)) { big = `試行 #${st.trial + 1}`; small = `祖先 ${P.z0} 個から`; }
+  const html = big ? `${big}<small>${small}</small>` : '';
+  if (el.banner._h !== html) { el.banner._h = html; if (big) el.banner.innerHTML = html; el.banner.classList.toggle('on', !!big); }
+  setText(el.bPlay, app.playing ? '⏸' : '▶');
+  drawCharts(st);
+}
+
+// ───────── 進行 ─────────
+function drawTitle(clock) {
+  const P = TITLE.P, st = Core.getState(P, Core.trialStart(P, TITLE.j) + TITLE.tau);
+  return drawScene(P, st, 0, { az: 0.95 + 0.045 * clock, fixedCam: true, noFade: true, exposure: 1.5, frame: { Hv: Math.max(38, 27 / camera.aspect), yT: 21.6 } });
+}
+function renderLive() {
+  if (app.title) { app.info = drawTitle(app.titleClock); return; }
+  const st = Core.getState(app.P, app.t); app.st = st; app.info = drawScene(app.P, st, app.t); updateHud(st, app.info);
+}
+let lastNow = 0;
+function tick(now) {
+  const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000) || 0); lastNow = now;
+  if (app.title) app.titleClock += dt; else if (app.playing) app.t += dt * app.speed;
+  renderLive();
+}
+const showTitle = (on) => { app.title = on; el.title.classList.toggle('off', !on); el.hud.classList.toggle('off', on || !app.ui); };
+const showUi = (on) => { app.ui = on; el.hud.classList.toggle('off', !on || app.title); };
+function resume() { if (app.external) { app.external = false; document.body.classList.remove('instant'); view.fixed = null; lastNow = performance.now(); renderer.setAnimationLoop(tick); } }
+function start() { resume(); showTitle(false); showUi(true); app.t = 0; app.playing = true; }
+function setSession(o, branch = true) {                  // 分布などを変える＝新しいセッションを試行 #1 から始める
+  const P = app.P, n = Core.makeParams({ seed: P.seed, dist: P.dist, z0: P.z0, kDraw: P.kDraw, genTime: P.genTime, ...o });
+  if (n.key !== P.key) { app.P = n; app.t = 0; }
+  nMaxGiven = 0; app.branch = app.branch || branch; syncParamsUi();
+}
+function reset() { resume(); nMaxGiven = 0; app.P = Core.makeParams(); app.t = 0; app.branch = false; app.playing = true; app.speed = 1; userCam.az = userCam.el = 0; userCam.zoom = 1; showTitle(false); showUi(true); syncParamsUi(); syncSpeed(); }
+function skipTrials(n) {                                 // 論理モデルだけを n 試行ぶん早送りして、次の試行の頭へ
+  const st = Core.getState(app.P, app.t);                // n = 0：いまの試行を打ち切らずに飛ばして次へ。n > 0：完了試行がちょうど n 増える
+  const j = n > 0 ? st.trial + n + (st.phase === 'run' ? 0 : 1) : st.trial + 1;
+  app.t = Core.trialStart(app.P, j); app.branch = true; app.playing = true; syncParamsUi();
+}
+const syncSpeed = () => { for (const b of document.querySelectorAll('[data-spd]')) b.classList.toggle('on', +b.dataset.spd === app.speed); };
+
+for (const b of document.querySelectorAll('[data-preset]')) b.addEventListener('click', () => setSession({ dist: b.dataset.preset }));
+el.mSl.addEventListener('input', () => setSession({ dist: Core.tiltToMean(app.P.dist, +el.mSl.value) }));
+pkIn.forEach((inp, k) => inp.addEventListener('input', () => {
+  const p = app.P.dist.slice(), v = Math.min(1, Math.max(0, +inp.value)), others = 1 - p[k];
+  for (let i = 0; i < 4; i++) if (i !== k) p[i] = others > 1e-9 ? p[i] * (1 - v) / others : (i === (k === 0 ? 1 : 0) ? 1 - v : 0);
+  p[k] = v; setSession({ dist: p });
+}));
+$('z0m').addEventListener('click', () => setSession({ z0: app.P.z0 - 1 })); $('z0p').addEventListener('click', () => setSession({ z0: app.P.z0 + 1 }));
+$('bNext').addEventListener('click', () => skipTrials(0)); $('b100').addEventListener('click', () => skipTrials(100)); $('b1000').addEventListener('click', () => skipTrials(1000));
+el.bPlay.addEventListener('click', () => { app.playing = !app.playing; }); $('bReset').addEventListener('click', reset);
+for (const b of document.querySelectorAll('[data-spd]')) b.addEventListener('click', () => { app.speed = +b.dataset.spd; syncSpeed(); });
+$('bView').addEventListener('click', () => { userCam.az = userCam.el = 0; userCam.zoom = 1; });
+$('bUI').addEventListener('click', () => showUi(false)); $('bSheet').addEventListener('click', () => document.body.classList.toggle('sheet'));
+el.title.addEventListener('click', start);
+// マウスやタッチで押したボタンにはフォーカスを残さない（直後の Space がそのボタンをもう一度押してしまうのを防ぐ）
+document.addEventListener('click', (e) => { if (e.detail > 0) e.target.closest?.('button')?.blur(); });
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase(), tg = e.target;
+  if (tg instanceof HTMLInputElement && tg.type !== 'range') return;                       // スライダー上でもショートカットは効く（矢印キーはスライダーのもの）
+  if (tg instanceof HTMLButtonElement && (k === ' ' || k === 'enter')) return;             // キーボードで選んだボタンはボタンとして働く
+  if (app.title) { if (k === ' ' || k === 'enter') { e.preventDefault(); start(); } return; }
+  if (k === ' ') { e.preventDefault(); app.playing = !app.playing; } else if (k === 'r') reset(); else if (k === 'n') skipTrials(0); else if (k === 'f') skipTrials(1000);
+  else if (k === 'h') showUi(!app.ui); else if (k === '1') setSession({ dist: 'sub' }); else if (k === '2') setSession({ dist: 'crit' }); else if (k === '3') setSession({ dist: 'super' });
+});
+// 視点：ドラッグで回転、ホイール / ピンチで拡大縮小、ダブルクリックで戻す
+const ptrs = new Map(); let pinch = 0, moved = 0;
+canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; });
+canvas.addEventListener('pointermove', (e) => {
+  const p = ptrs.get(e.pointerId); if (!p) return; const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+  if (ptrs.size === 1) { userCam.az -= dx * 0.006; userCam.el = Math.min(1.2, Math.max(-0.35, userCam.el + dy * 0.005)); }
+  else if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch > 0) userCam.zoom = Math.min(3, Math.max(0.3, userCam.zoom * pinch / d)); pinch = d; }
+});
+const ptrEnd = (e) => { if (ptrs.delete(e.pointerId) && moved < 4 && !app.ui && !app.title) showUi(true); pinch = 0; };
+canvas.addEventListener('pointerup', ptrEnd); canvas.addEventListener('pointercancel', ptrEnd);
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); userCam.zoom = Math.min(3, Math.max(0.3, userCam.zoom * Math.exp(e.deltaY * 0.0012))); }, { passive: false });
+canvas.addEventListener('dblclick', () => { userCam.az = userCam.el = 0; userCam.zoom = 1; });
+window.addEventListener('resize', () => { if (app.external && app.redo) app.redo(); });
+const narrow = window.matchMedia('(max-width: 860px)');
+const placeStats = () => (narrow.matches ? $('colL') : $('colR')).appendChild($('pStats')); narrow.addEventListener('change', placeStats); placeStats();
+
+// ═════════════════════════════ §4 window.TB（動画化の取り口。仕様は冒頭の README） ═════════════════════════════
+const MODEL_KEYS = ['seed', 'dist', 'z0', 'nMax', 'kDraw', 'genTime'], pCache = new Map();
+let nMaxGiven = 0;                                       // TB で明示した打ち切り世代（0 = 分布から自動）
+function mergedOpts(o = {}) {
+  const P = app.P, m = { seed: P.seed, dist: P.dist, z0: P.z0, kDraw: P.kDraw, genTime: P.genTime, nMax: o.dist !== undefined ? 0 : nMaxGiven };
+  for (const k of MODEL_KEYS) if (o[k] !== undefined) m[k] = k === 'nMax' ? (+o[k] > 0 ? +o[k] : 0) : o[k];
+  return m;
+}
+function paramsFor(o) {                                  // 現在のセッションに o を重ねたパラメータ。ページの状態は変えない
+  if (!o || !MODEL_KEYS.some((k) => o[k] !== undefined)) return app.P;
+  const m = mergedOpts(o), probe = Core.makeParams(m); if (probe.key === app.P.key) return app.P;
+  if (!pCache.has(probe.key)) { if (pCache.size > 8) pCache.delete(pCache.keys().next().value); pCache.set(probe.key, probe); }
+  return pCache.get(probe.key);
+}
+function publicState(P, st, extra) {
+  const drawn = Core.buildTrial(P, st.trial, st.gen).genCount[st.gen];                      // 描いている個体の数（Z と違えば間引き中）
+  return { ...st, Zs: st.Zs.slice(), drawn, thinning: drawn < st.Z, kDraw: P.kDraw, genTime: P.genTime, ...extra };
+}
+function setParams(o = {}) {
+  const P = paramsFor(o);
+  if (o.nMax !== undefined) nMaxGiven = +o.nMax > 0 ? +o.nMax : 0; else if (o.dist !== undefined) nMaxGiven = 0;
+  if (P !== app.P) { app.P = P; app.t = 0; app.branch = P.key !== Core.makeParams().key; }
+  if (o.size !== undefined) view.fixed = o.size ? [Math.round(o.size[0] ?? o.size.width), Math.round(o.size[1] ?? o.size.height), +(o.size[2] ?? o.size.pixelRatio ?? 1)] : null;
+  if (o.camera) { userCam.az = +o.camera.az || 0; userCam.el = +o.camera.el || 0; userCam.zoom = +o.camera.zoom || 1; }
+  syncParamsUi(); return getParams();
+}
+const getParams = () => ({ seed: app.P.seed, dist: app.P.dist.slice(), z0: app.P.z0, nMax: app.P.nMax, nMaxAuto: nMaxGiven === 0, kDraw: app.P.kDraw, genTime: app.P.genTime,
+  size: [view.w, view.h, view.dpr], title: app.title, ui: app.ui, m: app.P.theory.m, q: app.P.theory.q, qN: app.P.theory.qN, regime: app.P.theory.regime });
+function renderAt(t, o = {}) {                           // rAF を止めて同期描画。同じ (t, パラメータ, サイズ) なら同じ画素になる
+  app.external = true; renderer.setAnimationLoop(null); document.body.classList.add('instant');
+  setParams(o);
+  const title = o.title === true; showTitle(title); showUi(o.ui ?? !title);
+  app.t = Math.max(0, +t || 0); app.playing = false; app.redo = () => renderAt(t, { title: o.title, ui: o.ui, camera: o.camera });
+  if (title) { const info = drawTitle(0), P = TITLE.P; return publicState(P, Core.getState(P, Core.trialStart(P, TITLE.j) + TITLE.tau), { title: true, instances: info.instances }); }
+  const st = Core.getState(app.P, app.t); app.st = st; app.info = drawScene(app.P, st, app.t, { fixedCam: !o.camera }); updateHud(st, app.info);
+  return publicState(app.P, st, { title: false, instances: app.info.instances });
+}
+function frameHash() {                                   // いま描いたフレームの全画素の FNV-1a
+  const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  let x = 0x811c9dc5, lit = 0, sum = 0;
+  for (let i = 0; i < px.length; i += 4) { x = Math.imul(x ^ px[i], 0x01000193); x = Math.imul(x ^ px[i + 1], 0x01000193); x = Math.imul(x ^ px[i + 2], 0x01000193); const v = px[i] + px[i + 1] + px[i + 2]; sum += v; if (v > 150) lit++; }
+  return { hash: (x >>> 0).toString(16).padStart(8, '0'), width: w, height: h, litFraction: lit / (w * h), mean: sum / (w * h * 3) };
+}
+function schedule(o) {
+  const P = paramsFor(o), T = P.genTime, rows = [];
+  let firstExtinct = null, firstSurvivor = null, anyExtinct = null;   // firstExtinct は 3 世代以上続いてから絶滅した最初の試行（無ければ最初の絶滅）
+  for (let j = 0; j < 400 && (rows.length < 12 || !firstExtinct || !firstSurvivor); j++) {
+    const start = Core.trialStart(P, j), end = Core.trialStart(P, j + 1), extinct = !!P.slots.ext[j], endGen = P.slots.endGen[j], row = { trial: j, start, end, extinct, endGen, decidedAt: start + endGen * T };
+    if (rows.length < 12) rows.push(row);
+    if (extinct && !anyExtinct) anyExtinct = { ...row, midFlight: start + (endGen - 0.5) * T };
+    if (extinct && endGen >= 3 && !firstExtinct) firstExtinct = { ...row, midFlight: start + (endGen - 0.5) * T };
+    if (!extinct && !firstSurvivor) firstSurvivor = { ...row, grown: start + (endGen - 0.45) * T };
+  }
+  firstExtinct = firstExtinct || anyExtinct;
+  return { params: { seed: P.seed, dist: P.dist.slice(), z0: P.z0, nMax: P.nMax, genTime: T }, trials: rows, firstExtinct, firstSurvivor,
+    title: { trial: TITLE.j, tau: TITLE.tau, note: 'renderAt(t, { title: true }) は t によらずこの固定場面を描く' } };
+}
+function verifyDeterminism(o = {}) {                     // 初回 / リセット後 / 巻き戻し の 3 経路で、論理状態と描画フレームを突き合わせる
+  const keep = { size: view.fixed ? view.fixed.slice() : null }, base = { dist: 'super', seed: Core.DEFAULT_SEED, z0: 1, nMax: 0, ...o };
+  const s = schedule(base), T = Core.makeParams(base).genTime, fs = s.firstSurvivor, fe = s.firstExtinct;
+  // 世代の途中、分裂の直前（次の世代が生まれ始めている瞬間）、判定の後を混ぜる
+  const pts = [0];
+  if (fe) pts.push(fe.start + 1.4 * T, fe.midFlight, fe.decidedAt + 0.6);
+  if (fs) pts.push(fs.start + 6.3 * T, fs.start + 12.94 * T, fs.start + 17.6 * T, fs.start + 23.97 * T, fs.grown, fs.decidedAt + 1.0);
+  pts.sort((a, b) => a - b); const beyond = pts[pts.length - 1] + 1.0;
+  const shot = (t) => { const st = renderAt(t, { ui: false }), h = frameHash(); return { t, trial: st.trial, gen: st.gen, Z: st.Z, drawn: st.drawn, phase: st.phase, extinct: st.extinct, trials: st.trials, extinctCount: st.extinctCount, hash: h.hash, lit: h.litFraction }; };
+  const fresh = () => { app.P = Core.makeParams(); pCache.clear(); gfx.key = ''; setParams(base); };
+  fresh(); const first = pts.map(shot);
+  reset(); app.playing = false; fresh(); const afterReset = pts.map(shot);
+  shot(beyond); const rewind = pts.slice().reverse().map(shot).reverse();   // いちど先まで進めてから、後ろ向きに戻ってくる
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), strip = (r) => r.map(({ hash, lit, ...x }) => x);
+  const out = { points: first, logicEqual: same(strip(first), strip(afterReset)) && same(strip(first), strip(rewind)),
+    framesEqual: first.every((r, i) => r.hash === afterReset[i].hash && r.hash === rewind[i].hash),
+    hashes: first.map((r, i) => ({ t: +r.t.toFixed(3), first: r.hash, afterReset: afterReset[i].hash, rewind: rewind[i].hash })) };
+  out.pass = out.logicEqual && out.framesEqual; view.fixed = keep.size; return out;
+}
+renderer.info.autoReset = false;
+const api = {
+  setParams, getParams, renderAt, frameHash, schedule, verifyDeterminism, start, reset,
+  getState: (t, o) => { const P = paramsFor(o); return publicState(P, Core.getState(P, t)); },
+  liveState: () => (app.st ? publicState(app.P, app.st, { title: app.title, playing: app.playing, speed: app.speed, branch: app.branch }) : null),
+  play() { resume(); showTitle(false); app.playing = true; }, pause() { app.playing = false; },
+  seek(t) { resume(); showTitle(false); app.t = Math.max(0, +t || 0); return api.getState(app.t); },
+  theory: (dist, z0 = 1, nMax = 0) => { const { expected, extinctBy, qSeq1, ...r } = Core.theory(dist ?? app.P.dist, z0, nMax); return { ...r, qSeq: Array.from(qSeq1) }; },
+  runTrials: (o = {}) => { const P = Core.makeParams({ ...mergedOpts(o) }), s = Core.runTrials(P, o.R ?? 1000, o.first ?? 0); return { ...s, sumZ: Array.from(s.sumZ), alive: Array.from(s.alive), q: P.theory.q, qN: P.theory.qN, m: P.theory.m }; },
+  verify: (o) => ({ gates: Core.gates(o), determinism: verifyDeterminism() }),
+  info: () => ({ three: THREE.REVISION, size: [view.w, view.h, view.dpr], drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, instances: app.info?.instances ?? 0, drawn: app.info?.drawn ?? 0,
+    instanceCapacity: gfx.all.cap, recentInstances: headGeo.instanceCount, kDraw: app.P.kDraw, title: app.title, ui: app.ui, playing: app.playing, speed: app.speed, branch: app.branch, t: app.t, userCam: { ...userCam }, titleTrial: TITLE.j }),
+  Core, dbg: { renderer, bloom, tonePass, U, groundU, THREE, userCam },
+};
+window.TB = Object.assign(window.TB || {}, api); window.TB.BranchingFireworks = api;
+showTitle(true); syncParamsUi(); syncSpeed();
+renderer.setAnimationLoop(tick);
+window.__bfReady = true;
+</script>
+</body>
+</html>

@@ -1,0 +1,2041 @@
+<!doctype html>
+<!--
+================================================================================
+ 逆再生の焦点 — Time-Reversal Focus          (single file / three.js 0.187.0)
+================================================================================
+ ホールで録ったインパルス応答を時間反転して全スピーカーから流すと、音は元の一点に
+ 還る（時間反転音響学）。このページはそれを幾何音響（鏡像法＋鏡面反射レイ）で再現する。
+
+ ■ 物理モデル
+   ・ホール 26×13×18 m（凸六面体）。+x 側壁が可動（並進 ±3 m・鉛直軸まわりの傾斜 ±10°）。
+     その壁に付いたスピーカー 3 台は壁に追従する。音源 r0 は全壁から 1.5 m 以上にクランプ。
+   ・スピーカー 12 台。経路＝直接波＋1次＋2次の鏡面反射（鏡像法、反射点は壁面多角形の
+     内側判定つき）。録音窓 T_rec = 5.0 s（実時間 204 ms）より遅い到達は録音されない。
+   ・音速は全経路で一定：実 c = 343 m/s を c_vis = 14 m/s で表示（×24.5 スローモーション）。
+   ・逆再生は LIFO：経路 k を Δ_k = T_rec − τ_k に、逆到来方向 −d_k へ発射する。
+     発射したレイは「現在の壁」に対して独立に鏡面反射追跡する（録音経路を再利用しない）。
+     壁を動かして古い録音を流すと、動いた壁に触れる経路だけが外れて集束が崩れる。
+   ・Math.random() は不使用。状態は時刻 t の閉形式（可変 dt の積分なし）。
+
+ ■ 数値の定義
+   ・焦点近傍 B(r0, R)：R = 1.2 m（最小辺 13 m の 9.2 %）で固定。
+   ・計測用の粒子＝各経路の出発方向（逆再生では −d_k）のまわりに 12 本ずつ張った波束
+     （距離 L_k で横半径 0.9 m）。300 経路なら 3,600 粒。全粒が c_vis で飛ぶ。
+     captureFraction はその時刻に B(r0,R) の中にいる粒の割合（ライブ）、captureAtFocus は
+     集束の瞬間 t_focus の値。集束の瞬間は ±0.09 s（= R / c_vis）しか続かない。
+   ・concentrationVsHall = 球内密度 ÷ ホール平均密度、concentrationVsCloud = 球内密度 ÷
+     発散中盤（t = 0.55 T_rec）の粒子雲の実効密度（各粒の半径 R 近傍密度の平均）。
+   ・arrSpreadPct = 独立追跡したレイが r0 に最接近する時刻の標準偏差 ÷ 平均経路時間 [%]、
+     meanMissDist = その最接近距離の平均 [m]。
+   ・画面の粒子は上記に加えて全方位波面 24,000 点と広い波面キャップ 24 点/経路（表示専用）。
+
+ ■ タイムライン（既定：seed = 20261204、決定論）
+   1物語 = 32 s = [基準サイクル 12 s] + [壁移動→旧録音で逆再生 8 s] + [再録音サイクル 12 s]
+   フルサイクル 12 s = 録音 5.0 + 反転 0.6 + 逆再生 5.0 + 集束・余韻 1.4
+   波が飛んでいる間（録音／逆再生／集束）は音源も壁も動かない。壁は「壁移動」幕間でのみ動く。
+   音源は物語の境界（t = 32, 64, …）でだけ、seed と物語番号で決まる離散位置へ移る。
+
+   代表時刻（第1物語）                     t [s]   呼び出し例
+   ─────────────────────────────────────────────────────────────────────────────
+   タイトルカード用 t_focus（集束の瞬間）   10.6    TB.renderAt(10.6, { showTitle:true, showUI:false })
+   発散中盤（拡散状態）                      2.75   TB.renderAt(2.75)
+   反転の瞬間                                5.0〜5.6（中心 5.3）
+   集束の瞬間                               10.6    TB.renderAt(10.6)
+   壁移動後・旧録音のままの「崩れ」         18.6    TB.renderAt(18.6)
+   再録音後の再集束（焦点は同じ r0）        30.6    TB.renderAt(30.6)
+   同じ表は TB.schedule() が数値で返す。
+
+ ■ window.TB（別名 window.TB.TimeReversalFocus）
+   TB.getState(t, params)   純粋関数。描画には触れない。
+       params: seed, wallOffset[m], wallTiltDeg[°], sourcePos[[x,y,z]], reRecord[bool],
+               showTitle, showUI（後ろ2つは状態値には影響しない）
+       wallOffset / wallTiltDeg / sourcePos / reRecord のどれかを与えると「固定条件ブランチ」
+       （12 s のフルサイクルを繰り返す）になる。reRecord:false は「基準壁 (0 m, 0°) で録った
+       古い録音を、指定した壁のまま逆再生する」＝未再録音の崩れ。このときだけ反転の 0.6 s の
+       間に壁が動く（媒質不一致の実演であり、通常の自動再生では起きない）。
+       返り値: { t, cycle, phase('record'|'turn'|'playback'|'focus'|'move'), focusPos,
+                 speakerCount, pathCount, recSpreadPct, arrSpreadPct, meanMissDist,
+                 captureFraction, concentrationVsHall, concentrationVsCloud,
+                 specularMaxErrDeg, ...（stale, captureAtFocus, peakToBackground など） }
+   TB.renderAt(t, params)   rAF の自動進行を止め、カメラ（時刻決定論の軌道。params.camera =
+       { azimuthDeg, elevationDeg, distance, target } で直接指定も可）・タイトル・UI を
+       上書きして同期描画し、getState と同じ状態を返す。音声 API は一切呼ばない。
+       showTitle 省略時 = false。showUI 省略時 = !showTitle（タイトル時は HUD なし）。
+       フェードは待たない（その場で切り替わる）。
+   TB.reset()               対話ブランチを解除し、既定 seed の t = 0 へ戻して再生を再開する。
+   補助: TB.schedule(params) 代表時刻表 / TB.verify() §5 の数値ゲートを実測して返す /
+         TB.start() タイトルを閉じて t = 0 から / TB.play() / TB.pause() / TB.seek(t) /
+         TB.liveState() いま画面に出ているフレームの状態 / TB.info() 描画統計と操作状態
+
+ ■ 操作
+   音源の球・壁の「↔」「⟲」つまみをドラッグ（掴んでいる間はカメラ操作を止める）。
+   ドラッグ中は反射経路をリアルタイムにプレビューし、離すと
+   「古い録音のまま逆再生（崩れ）→ 新しい壁で再録音 → 再集束」が自動で始まる。
+   「崩れを先に見せる」のチェックを外すと即再録音し、「旧録音で比較」ボタンで崩れを見比べられる。
+   音源を動かしたときは崩れの幕はなく、新しい r0 で録音し直す（焦点の中心が動くのはこのときだけ）。
+   同じ操作は右パネルのスライダーでもできる。Space 一時停止 / R リセット / H UI 表示切替。
+   タイトルカードはクリック・開始ボタン・Space / Enter で閉じ、t = 0 の発散から始まる。
+   音は実装していない（無音）。
+================================================================================
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逆再生の焦点 — Time-Reversal Focus</title>
+<style>
+  :root {
+    --rec: #5cc8ff; --play: #ffc24d; --miss: #ff4d8d; --ink: #e9eef7; --dim: #8d99ae;
+    --line: rgba(140, 170, 220, .2); --glass: rgba(7, 11, 20, .66);
+    --sans: "Yu Gothic UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Meiryo", system-ui, sans-serif;
+    --serif: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", "MS PMincho", serif;
+  }
+  html { font-size: clamp(10.5px, .8vw, 15.5px); }
+  html, body { margin: 0; height: 100%; background: #04060b; color: var(--ink); overflow: hidden; font-family: var(--sans); }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  #hud { position: fixed; inset: 0; pointer-events: none; font-variant-numeric: tabular-nums; transition: opacity .35s; }
+  #hud.off { opacity: 0; visibility: hidden; }
+  .panel { box-sizing: border-box; background: var(--glass); border: 1px solid var(--line); border-radius: .8rem;
+           padding: .7rem .85rem; backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px); pointer-events: auto; }
+  #colL { position: absolute; left: 1rem; top: 1rem; width: 20rem; display: flex; flex-direction: column; gap: .55rem; }
+  #pCtl { position: absolute; right: 1rem; top: 1rem; width: 18rem; }
+  #pIR { position: absolute; right: 1rem; bottom: 1rem; width: 24rem; }
+  body.instant *, body.instant { transition: none !important; }
+  .brand { display: flex; align-items: baseline; gap: .6rem; }
+  .brand b { font-family: var(--serif); font-size: 1.3rem; letter-spacing: .06em; white-space: nowrap; }
+  .brand span { font-size: .6rem; letter-spacing: .12em; color: var(--dim); text-transform: uppercase; white-space: nowrap; }
+  .chips { display: flex; align-items: center; gap: .3rem; margin-top: .55rem; }
+  .chips i { color: #44506a; font-style: normal; font-size: .8rem; }
+  .chip { font-size: .86rem; padding: .16rem .55rem; border-radius: 99rem; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+  .chip.on { color: #06101c; font-weight: 700; border-color: transparent; }
+  .chip[data-ph="record"].on { background: var(--rec); }
+  .chip[data-ph="turn"].on { background: #fff; }
+  .chip[data-ph="playback"].on { background: var(--play); }
+  .chip[data-ph="focus"].on { background: #ffe9b0; }
+  .chip[data-ph="move"], .chip[data-ph="preview"] { display: none; }
+  .chip[data-ph="move"].on, .chip[data-ph="preview"].on { display: inline-block; background: #c9d2e3; }
+  .chips.extra { gap: .18rem; } .chips.extra i { display: none; } .chips.extra .chip { font-size: .8rem; padding: .16rem .42rem; }
+  #cycleLine { margin-top: .5rem; font-size: .8rem; color: var(--dim); line-height: 1.35; min-height: 2.2em; }
+  #cycleLine b { color: var(--ink); font-weight: 600; }
+  .badge { display: inline-block; margin-left: .3rem; padding: 0 .4rem; border-radius: .3rem; background: var(--miss); color: #1a0410; font-weight: 700; font-size: .74rem; }
+  h3 { font-size: .74rem; letter-spacing: .08em; color: var(--dim); font-weight: 600; margin: .65rem 0 .25rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+  .row { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; font-size: .82rem; line-height: 1.5; }
+  .row span { color: var(--dim); white-space: nowrap; }
+  .row b { font-weight: 600; text-align: right; }
+  .row.small { font-size: .74rem; color: var(--dim); justify-content: flex-end; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+  .pair > div { min-width: 0; }
+  .pair span { display: block; font-size: .72rem; color: var(--dim); }
+  .pair b { display: block; font-size: 1.25rem; font-weight: 700; line-height: 1.25; }
+  #mRec { color: var(--rec); } #mArr { color: var(--play); }
+  .bar { height: .28rem; border-radius: 1rem; background: rgba(140, 170, 220, .14); overflow: hidden; margin-top: .2rem; }
+  .bar i { display: block; height: 100%; width: 0; border-radius: 1rem; background: var(--rec); }
+  #bArr, #bCap { background: var(--play); }
+  .bad { color: var(--miss) !important; } .bad-bg { background: var(--miss) !important; }
+  .ctl { display: grid; grid-template-columns: 4.6rem 1fr 3.9rem; align-items: center; gap: .4rem; font-size: .8rem; margin: .22rem 0; }
+  .ctl label { color: var(--dim); white-space: nowrap; }
+  .ctl output { text-align: right; font-weight: 600; }
+  input[type=range] { width: 100%; margin: 0; accent-color: var(--play); height: 1.1rem; }
+  .ctl.src input[type=range] { accent-color: var(--rec); }
+  .check { display: flex; gap: .45rem; align-items: flex-start; font-size: .76rem; color: var(--dim); margin: .5rem 0 .55rem; line-height: 1.35; }
+  .check input { margin: .15rem 0 0; accent-color: var(--miss); }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem; }
+  button { font: inherit; font-size: .8rem; color: var(--ink); background: rgba(120, 150, 210, .13); border: 1px solid var(--line);
+           border-radius: .45rem; padding: .34rem .4rem; cursor: pointer; white-space: nowrap; }
+  button:hover { background: rgba(120, 150, 210, .26); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--play); outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .hintline { font-size: .72rem; color: var(--dim); margin-top: .5rem; line-height: 1.4; }
+  #pIR .cap { display: flex; justify-content: space-between; gap: .6rem; font-size: .72rem; color: var(--dim); margin-bottom: .3rem; white-space: nowrap; }
+  #pIR .cap b { color: var(--ink); font-weight: 600; flex: none; }
+  #pIR .cap span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #ir { width: 100%; height: 12.4rem; display: block; }
+  .mini { display: grid; grid-template-columns: 6.4rem 6.4rem 1fr; gap: .6rem; margin-top: .45rem; align-items: start; }
+  .mini canvas { width: 6.4rem; height: 6.4rem; display: block; border-radius: .4rem; background: rgba(0, 0, 0, .35); }
+  .mini figure { margin: 0; } .mini figcaption { font-size: .66rem; color: var(--dim); margin-top: .15rem; text-align: center; }
+  .mini .txt { font-size: .72rem; color: var(--dim); line-height: 1.5; }
+  .mini .txt b { color: var(--ink); font-weight: 600; }
+  #scrub { position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); width: min(40rem, 38vw); pointer-events: auto; }
+  #scrubText { font-size: .74rem; color: var(--dim); text-align: center; margin-bottom: .3rem; text-shadow: 0 1px 4px #000; }
+  #scrubText b { color: var(--ink); font-weight: 600; }
+  #scrubBar { position: relative; display: flex; gap: 2px; height: .7rem; cursor: pointer; touch-action: none; }
+  #scrubBar s { display: block; height: 100%; border-radius: .2rem; opacity: .55; }
+  #scrubBar s.record { background: var(--rec); } #scrubBar s.turn { background: #fff; } #scrubBar s.playback { background: var(--play); }
+  #scrubBar s.focus { background: #ffe9b0; } #scrubBar s.move { background: #9aa6bd; } #scrubBar s.stale { background: var(--miss); }
+  #scrubBar s.gap { background: none; flex: 0 0 .5rem; }
+  #scrubHead { position: absolute; top: -.3rem; bottom: -.3rem; width: 2px; background: #fff; box-shadow: 0 0 8px #fff; pointer-events: none; }
+  #scrub.locked #scrubBar { opacity: .35; cursor: default; }
+  .tag { position: absolute; left: 0; top: 0; font-size: .74rem; padding: .08rem .45rem; border-radius: .35rem; background: rgba(6, 10, 18, .72);
+         border: 1px solid var(--line); white-space: nowrap; pointer-events: none; will-change: transform; }
+  #tagSrc { border-color: rgba(92, 200, 255, .5); } #tagWall, #tagTilt { border-color: rgba(255, 194, 77, .55); color: #ffdc9a; }
+  #title { position: fixed; inset: 0; display: flex; align-items: flex-end; box-sizing: border-box; padding: 7vh 5.5vw; cursor: pointer;
+           background: linear-gradient(90deg, rgba(3, 5, 10, .86) 0%, rgba(3, 5, 10, .5) 40%, rgba(3, 5, 10, 0) 68%),
+                       linear-gradient(0deg, rgba(3, 5, 10, .78), rgba(3, 5, 10, 0) 48%);
+           transition: opacity .7s, visibility .7s; }
+  #title.off { opacity: 0; visibility: hidden; pointer-events: none; }
+  #title .kicker { font-size: clamp(11px, 1.15vw, 20px); letter-spacing: .42em; color: var(--play); margin: 0 0 1.2vw; }
+  #title h1 { font-family: var(--serif); font-weight: 600; font-size: clamp(54px, 9.6vw, 176px); line-height: 1.06; letter-spacing: .05em;
+              margin: 0; text-shadow: 0 0 .5em rgba(255, 190, 90, .35), 0 2px 12px #000; }
+  #title .lead { font-size: clamp(13px, 1.5vw, 26px); line-height: 1.7; color: #cfd8e8; margin: 1.6vw 0 2vw; text-shadow: 0 1px 8px #000; }
+  #startBtn { font-size: clamp(13px, 1.3vw, 22px); padding: .7em 1.6em; border-radius: 99rem; background: var(--play); color: #1a1204; font-weight: 700; border: 0; }
+  #startBtn:hover { background: #ffd684; }
+  #bShowUI { position: fixed; right: 1rem; top: 1rem; display: none; opacity: .4; }
+  #bShowUI:hover, #bShowUI:focus-visible { opacity: 1; }
+  body.uihidden #bShowUI { display: block; }
+  @media (max-width: 1200px) { #pIR { width: 21rem; } #pIR .mini { display: none; } #ir { height: 10.5rem; } }
+  @media (max-width: 760px) {
+    #pMetrics, #pIR { display: none; } #colL { width: 17rem; } #pCtl { top: auto; bottom: 3.6rem; width: 17rem; } #scrub { width: 70vw; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="時間反転音響の3Dシミュレーション。音源と可動壁をドラッグできます"></canvas>
+
+<div id="hud" class="off">
+  <div id="colL">
+  <div class="panel" id="pTop">
+    <div class="brand"><b>逆再生の焦点</b><span>Time-Reversal Focus</span></div>
+    <div class="chips" id="chips">
+      <span class="chip" data-ph="preview">プレビュー</span>
+      <span class="chip" data-ph="move">壁移動</span>
+      <span class="chip" data-ph="record">録音</span><i>›</i>
+      <span class="chip" data-ph="turn">反転</span><i>›</i>
+      <span class="chip" data-ph="playback">逆再生</span><i>›</i>
+      <span class="chip" data-ph="focus">集束</span>
+    </div>
+    <div id="cycleLine"></div>
+  </div>
+
+  <div class="panel" id="pMetrics">
+    <div class="row"><span>スピーカー／有効経路</span><b id="mCounts">–</b></div>
+    <div class="row small" id="mOrders">–</div>
+    <div class="row"><span>音速</span><b id="mSpeed">–</b></div>
+    <div class="row"><span>波の時計（実時間換算）</span><b id="mTime">–</b></div>
+    <h3>到達ばらつき σ／τ̄　録音時 ⇄ 集束時</h3>
+    <div class="pair">
+      <div><span>録音時（広がり）</span><b id="mRec">–</b><div class="bar"><i id="bRec"></i></div></div>
+      <div><span id="lArr">集束時（圧縮後）</span><b id="mArr">–</b><div class="bar"><i id="bArr"></i></div></div>
+    </div>
+    <div class="row" style="margin-top:.35rem"><span>平均ミス距離（r₀ 最近接）</span><b id="mMiss">–</b></div>
+    <div class="row"><span>鏡面反射誤差（最大）</span><b id="mSpec">–</b></div>
+    <h3>焦点球 B(r₀, R = 1.2 m) へのエネルギー集中</h3>
+    <div class="row"><span>捕捉率（ライブ）</span><b id="mCap">–</b></div>
+    <div class="bar"><i id="bCap"></i></div>
+    <div class="row" style="margin-top:.3rem"><span>集中度　対ホール平均</span><b id="mConH">–</b></div>
+    <div class="row"><span>集中度　対 発散中盤の雲</span><b id="mConC">–</b></div>
+    <div class="row"><span>集束の瞬間の捕捉率</span><b id="mCapF">–</b></div>
+  </div>
+  </div>
+
+  <div class="panel" id="pCtl">
+    <div class="ctl"><label for="sOff">壁 位置</label><input id="sOff" type="range" min="-3" max="3" step="0.05" value="0"><output id="oOff">0.00 m</output></div>
+    <div class="ctl"><label for="sTilt">壁 傾き</label><input id="sTilt" type="range" min="-10" max="10" step="0.5" value="0"><output id="oTilt">0.0°</output></div>
+    <div class="ctl src"><label for="sX">音源 x</label><input id="sX" type="range" min="-11.5" max="13" step="0.05" value="0"><output id="oX">0.00 m</output></div>
+    <div class="ctl src"><label for="sY">音源 y</label><input id="sY" type="range" min="1.5" max="11.5" step="0.05" value="5"><output id="oY">0.00 m</output></div>
+    <div class="ctl src"><label for="sZ">音源 z</label><input id="sZ" type="range" min="-7.5" max="7.5" step="0.05" value="0"><output id="oZ">0.00 m</output></div>
+    <label class="check"><input id="cStale" type="checkbox" checked><span>壁を動かしたら、まず古い録音のまま逆再生して「崩れ」を見せてから再録音する</span></label>
+    <div class="btns">
+      <button id="bRerec" title="いまの壁と音源で録音からやり直す">再録音</button>
+      <button id="bStale" title="ひとつ前の録音を、いまの壁のまま逆再生する" disabled>旧録音で比較</button>
+      <button id="bPause">一時停止</button>
+      <button id="bReset" title="決定論タイムライン t = 0 へ戻る (R)">リセット</button>
+      <button id="bCam">カメラ自動</button>
+      <button id="bUI" title="H キーでも切り替え">UI を隠す</button>
+    </div>
+    <div class="hintline">音源の球・壁の ↔ / ⟲ つまみはドラッグ可。何もない所のドラッグはカメラ。</div>
+  </div>
+
+  <div class="panel" id="pIR">
+    <div class="cap"><b>インパルス応答（12 ch）と再生ヘッド</b><span id="irMode">–</span></div>
+    <canvas id="ir"></canvas>
+    <div class="mini">
+      <figure><canvas id="cDir"></canvas><figcaption>到来方向（全天）</figcaption></figure>
+      <figure><canvas id="cPsf"></canvas><figcaption>焦点スポット 6 m 角</figcaption></figure>
+      <div class="txt" id="psfTxt"></div>
+    </div>
+  </div>
+
+  <div id="scrub">
+    <div id="scrubText"></div>
+    <div id="scrubBar" role="slider" aria-label="タイムライン" aria-valuemin="0" aria-valuemax="32" aria-valuenow="0" tabindex="0"></div>
+  </div>
+
+  <div class="tag" id="tagSrc">音源 r₀</div>
+  <div class="tag" id="tagWall">↔ 壁を動かす</div>
+  <div class="tag" id="tagTilt">⟲ 傾ける</div>
+</div>
+
+<button id="bShowUI" title="H キーでも切り替え">UI を表示</button>
+
+<div id="title">
+  <div>
+    <p class="kicker">TIME-REVERSAL ACOUSTICS</p>
+    <h1 id="titleText">逆再生の焦点</h1>
+    <p class="lead">ホールの響きを録り、時間を逆さにして流す。<br>音は壁を跳ね返りながら、元の一点へ還っていく。</p>
+    <button id="startBtn">▶ 発散から再生する</button>
+  </div>
+</div>
+
+<script id="trf-core">
+/*CORE-BEGIN*/
+/* 物理コア：THREE にも DOM にも依存しない。Node の vm でそのまま走る。 */
+(function (root) {
+  'use strict';
+
+  // ---------- 定数 ----------
+  const C_REAL = 343.0;                 // 実音速 [m/s]
+  const C_VIS = 14.0;                   // 表示上の音速 [m/s]（全経路共通）
+  const SLOW = C_REAL / C_VIS;          // スローモーション倍率
+  const T_REC = 5.0, T_TURN = 0.6, T_HOLD = 1.4, T_MOVE = 1.6;
+  const T_FOCUS = T_REC + T_TURN + T_REC;
+  const CYCLE_FULL = T_FOCUS + T_HOLD;                     // 12 s
+  const CYCLE_STALE = T_MOVE + T_REC + T_HOLD;             // 8 s
+  const STORY = CYCLE_FULL + CYCLE_STALE + CYCLE_FULL;     // 32 s
+  const L_MAX = C_VIS * T_REC;          // 録音窓に入る最長経路 70 m
+  const HALL = { W: 26, H: 13, D: 18 };
+  const L_MIN = Math.min(HALL.W, HALL.H, HALL.D);
+  const R_FOCUS = 1.2;                  // 焦点球半径 = L_MIN の 9.2 %
+  const V_BALL = 4 / 3 * Math.PI * R_FOCUS * R_FOCUS * R_FOCUS;
+  const CLEAR = 1.5;                    // 音源と壁の最小クリアランス
+  const STANDOFF = 0.45;                // スピーカー音響中心の壁からの距離
+  const WALL_LIM = { offMin: -3, offMax: 3, tiltMin: -10, tiltMax: 10 };
+  const BETA = 0.84;                    // 壁の反射係数（振幅）
+  const L_REF = 4.0;
+  const N_BUNDLE = 12, RHO_BUNDLE = 0.9;   // 計測に使う波束：1経路12粒、焦点での横半径 0.9 m
+  const N_CAP = 24, RHO_CAP = 4.5;         // 表示用の広い波面キャップ
+  const N_FRONT = 24000, FRONT_BOUNCES = 5; // 表示用の全方位波面
+  const T_DIFF_FRAC = 0.55;                // 発散中盤 t_diff = 0.55 T_rec
+  const SIGMA_PULSE = 0.25;                // 波動重畳に使うガウスパルス幅 [m]
+  const MISS_TOL = 0.05;
+  const DEFAULT_SEED = 20261204;
+  const EPS = 1e-9;
+  const GOLDEN = 2.399963229728653;
+
+  // スピーカー配置 [壁, a, b]。壁0(-x):(y,z) 壁1(+x 可動):(y, 壁沿い座標) 壁3(天井):(x,z) 壁4(-z):(x,y) 壁5(+z):(x,y)
+  const SPK = [
+    [1, 4.0, -5.6], [1, 8.7, 0.9], [1, 4.9, 6.1],
+    [0, 5.3, -6.2], [0, 9.1, -0.7], [0, 3.7, 5.3],
+    [4, -6.4, 6.1], [4, 5.1, 8.6],
+    [5, -4.3, 8.9], [5, 6.9, 5.0],
+    [3, -3.6, 3.1], [3, 5.8, -3.7],
+  ];
+  // 自動再生で使う音源の離散位置（どの壁プリセットでもクリアランスを満たす）
+  const SRC_CANDS = [
+    [-5.0, 4.2, 2.0], [0.5, 3.2, 4.5], [-8.0, 7.5, -4.0], [3.6, 6.8, -1.6], [5.5, 8.0, 2.5],
+    [-2.5, 9.0, -5.5], [-9.5, 3.5, 3.5], [4.0, 4.0, -5.0], [-6.0, 6.0, 5.5], [1.5, 9.5, 0.5],
+  ];
+  const WALL_PRESETS = [
+    { off: 0.8, tilt: 9 }, { off: 1.6, tilt: -6 }, { off: -1.2, tilt: -8 },
+    { off: 2.2, tilt: 5 }, { off: -2.8, tilt: 0 }, { off: -2.4, tilt: 7 },
+  ];
+  const PHASE_JA = { record: '録音', turn: '反転', playback: '逆再生', focus: '集束', move: '壁移動' };
+
+  // ---------- 小道具 ----------
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  const norm = (a) => { const l = len(a); return [a[0] / l, a[1] / l, a[2] / l]; };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function hash01(i) {
+    let a = (i + 0x9E3779B9) | 0;
+    a = Math.imul(a ^ (a >>> 16), 0x85EBCA6B);
+    a = Math.imul(a ^ (a >>> 13), 0xC2B2AE35);
+    a ^= a >>> 16;
+    return (a >>> 0) / 4294967296;
+  }
+  function shuffled(n, seed) {
+    const rnd = mulberry32(seed), p = Array.from({ length: n }, (_, i) => i);
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = p[i]; p[i] = p[j]; p[j] = t; }
+    return p;
+  }
+
+  // ---------- 幾何 ----------
+  const wallKey = (w) => w.off.toFixed(5) + '|' + w.tilt.toFixed(5);
+  const sameWall = (a, b) => wallKey(a) === wallKey(b);
+  const lerpWall = (a, b, f) => ({ off: a.off + (b.off - a.off) * f, tilt: a.tilt + (b.tilt - a.tilt) * f });
+  const geomCache = new Map();
+
+  function makeGeom(wall) {
+    const key = wallKey(wall);
+    let g = geomCache.get(key);
+    if (g) return g;
+    const a = wall.tilt * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    const hx = HALL.W / 2, hz = HALL.D / 2;
+    // 外向き法線 n と h：内部は n·x <= h
+    const planes = [
+      { n: [-1, 0, 0], h: hx },
+      { n: [ca, 0, sa], h: ca * (hx + wall.off) },   // 可動壁：鉛直軸まわりに傾く
+      { n: [0, -1, 0], h: 0 },
+      { n: [0, 1, 0], h: HALL.H },
+      { n: [0, 0, -1], h: hz },
+      { n: [0, 0, 1], h: hz },
+    ];
+    const tx = -sa, tz = ca;                         // 可動壁の水平接線
+    const px = hx + wall.off;                        // 回転軸（z = 0）の x
+    const xw = (z) => (planes[1].h - sa * z) / ca;
+    const speakers = SPK.map(([w, u, v]) => {
+      const n = planes[w].n;
+      let foot;
+      if (w === 0) foot = [-hx, u, v];
+      else if (w === 1) foot = [px + v * tx, u, v * tz];   // 壁に剛体的に付いて追従
+      else if (w === 3) foot = [u, HALL.H, v];
+      else if (w === 4) foot = [u, v, -hz];
+      else foot = [u, v, hz];
+      return { wall: w, foot, inward: [-n[0], -n[1], -n[2]],
+        pos: [foot[0] - n[0] * STANDOFF, foot[1] - n[1] * STANDOFF, foot[2] - n[2] * STANDOFF] };
+    });
+    const xr0 = xw(-hz), xr1 = xw(hz), H = HALL.H;
+    const A = [-hx, 0, -hz], B = [xr0, 0, -hz], C = [xr1, 0, hz], D = [-hx, 0, hz];
+    const up = (p) => [p[0], H, p[2]];
+    const quads = [[A, D, up(D), up(A)], [B, C, up(C), up(B)], [A, B, C, D], [up(A), up(B), up(C), up(D)], [A, B, up(B), up(A)], [D, C, up(C), up(D)]];
+    g = { wall: { off: wall.off, tilt: wall.tilt }, key, planes, speakers, quads,
+      pivot: [px, H / 2, 0], tangent: [tx, 0, tz], volume: HALL.H * HALL.D * (HALL.W + wall.off) };
+    if (geomCache.size > 300) geomCache.clear();
+    geomCache.set(key, g);
+    return g;
+  }
+
+  function clampWall(w, src) {
+    let off = clamp(+w.off || 0, WALL_LIM.offMin, WALL_LIM.offMax);
+    const tilt = clamp(+w.tilt || 0, WALL_LIM.tiltMin, WALL_LIM.tiltMax);
+    if (src) {
+      const a = tilt * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+      const need = (ca * src[0] + sa * src[2] + CLEAR) / ca - HALL.W / 2;
+      if (off < need) off = Math.min(WALL_LIM.offMax, need);
+    }
+    return { off: Math.round(off * 1000) / 1000, tilt: Math.round(tilt * 1000) / 1000 };
+  }
+  function clampSrc(p, walls) {
+    const q = [+p[0] || 0, +p[1] || 0, +p[2] || 0];
+    for (let it = 0; it < 6; it++) {
+      for (const w of walls) {
+        for (const pl of makeGeom(w).planes) {
+          const d = dot(pl.n, q) - (pl.h - CLEAR);
+          if (d > 0) { q[0] -= pl.n[0] * d; q[1] -= pl.n[1] * d; q[2] -= pl.n[2] * d; }
+        }
+      }
+    }
+    return q.map((v) => Math.round(v * 1000) / 1000);
+  }
+  function minClearance(src, wall) {
+    let m = Infinity;
+    for (const pl of makeGeom(wall).planes) m = Math.min(m, pl.h - dot(pl.n, src));
+    return m;
+  }
+
+  // ---------- 鏡像法 ----------
+  function mirror(p, pl) {
+    const d = dot(pl.n, p) - pl.h;
+    return [p[0] - 2 * d * pl.n[0], p[1] - 2 * d * pl.n[1], p[2] - 2 * d * pl.n[2]];
+  }
+  // 室内側の点 A から壁の裏の点 B へ向かう線分と平面の交点
+  function segPlane(A, B, pl) {
+    const dA = dot(pl.n, A) - pl.h, dB = dot(pl.n, B) - pl.h;
+    if (!(dA < -1e-9 && dB > 1e-9)) return null;
+    const t = dA / (dA - dB);
+    return [A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1]), A[2] + t * (B[2] - A[2])];
+  }
+  // 反射点が壁面多角形の内側にあるか（他の全平面の内側）
+  function insideOthers(p, P, skip) {
+    for (let k = 0; k < P.length; k++) {
+      if (k === skip) continue;
+      if (dot(P[k].n, p) - P[k].h > -1e-6) return false;
+    }
+    return true;
+  }
+  function pushPath(out, spk, walls, pts, image) {
+    let L = 0;
+    for (let q = 1; q < pts.length; q++) L += len(sub(pts[q], pts[q - 1]));
+    if (L > L_MAX) return;                                   // 録音窓の外
+    const order = walls.length, last = pts.length - 1;
+    out.push({ spk, order, walls, pts, L, tau: L / C_VIS,
+      lenErr: Math.abs(L - len(sub(pts[last], image))),       // 区間和と鏡像距離の差（検算）
+      dDep: norm(sub(pts[1], pts[0])), dArr: norm(sub(pts[last], pts[last - 1])),
+      amp: Math.pow(BETA, order) * Math.min(1, L_REF / L) });
+  }
+  function ismPaths(src, geom) {
+    const P = geom.planes, out = [];
+    for (let m = 0; m < geom.speakers.length; m++) {
+      const R = geom.speakers[m].pos;
+      pushPath(out, m, [], [src, R], src);
+      for (let i = 0; i < 6; i++) {
+        const I1 = mirror(src, P[i]);
+        const h1 = segPlane(R, I1, P[i]);
+        if (h1 && insideOthers(h1, P, i)) pushPath(out, m, [i], [src, h1, R], I1);
+        for (let j = 0; j < 6; j++) {
+          if (j === i) continue;
+          const I2 = mirror(I1, P[j]);
+          const q2 = segPlane(R, I2, P[j]);
+          if (!q2 || !insideOthers(q2, P, j)) continue;
+          const q1 = segPlane(q2, I1, P[i]);
+          if (!q1 || !insideOthers(q1, P, i)) continue;
+          pushPath(out, m, [i, j], [src, q1, q2, R], I2);
+        }
+      }
+    }
+    return out;
+  }
+  // 反射点ごとに「理想反射ベクトル」と実際の出射方向の角度差 [deg]
+  function specularErrDeg(path, P) {
+    let worst = 0;
+    for (let q = 1; q < path.pts.length - 1; q++) {
+      const n = P[path.walls[q - 1]].n;
+      const uin = norm(sub(path.pts[q], path.pts[q - 1])), uout = norm(sub(path.pts[q + 1], path.pts[q]));
+      const k = 2 * dot(n, uin);
+      const ideal = [uin[0] - k * n[0], uin[1] - k * n[1], uin[2] - k * n[2]];
+      const ang = Math.atan2(len(cross(ideal, uout)), dot(ideal, uout)) * 180 / Math.PI;
+      if (ang > worst) worst = ang;
+    }
+    return worst;
+  }
+  function pathStats(paths) {
+    const n = paths.length; let m = 0, v = 0; const byOrder = [0, 0, 0];
+    for (const p of paths) { m += p.tau; byOrder[p.order]++; }
+    m /= n;
+    for (const p of paths) v += (p.tau - m) * (p.tau - m);
+    const sd = Math.sqrt(v / n);
+    return { n, tauMean: m, tauStd: sd, recSpreadPct: 100 * sd / m, byOrder };
+  }
+
+  // ---------- 独立な鏡面反射レイ追跡（鏡像法の結果を使わない） ----------
+  function RayBuilder(rays, verts) {
+    this.off = new Int32Array(rays + 1); this.nr = 0; this.nv = 0; this.cap = verts;
+    this.x = new Float64Array(verts); this.y = new Float64Array(verts); this.z = new Float64Array(verts); this.s = new Float64Array(verts); this.w = new Int8Array(verts);
+  }
+  RayBuilder.prototype.put = function (x, y, z, s, w) {
+    if (this.nv >= this.cap) {
+      this.cap *= 2;
+      for (const k of ['x', 'y', 'z', 's']) { const a = new Float64Array(this.cap); a.set(this[k]); this[k] = a; }
+      const b = new Int8Array(this.cap); b.set(this.w); this.w = b;
+    }
+    const i = this.nv++; this.x[i] = x; this.y[i] = y; this.z[i] = z; this.s[i] = s; this.w[i] = w;
+  };
+  function traceInto(B, ox, oy, oz, dx, dy, dz, P, maxLen, maxBounce) {
+    let px = ox, py = oy, pz = oz, s = 0, nb = 0;
+    const dl = Math.hypot(dx, dy, dz); dx /= dl; dy /= dl; dz /= dl;
+    B.put(px, py, pz, 0, -1);
+    for (let it = 0; it < 200; it++) {
+      let tMin = Infinity, hit = -1;
+      for (let i = 0; i < 6; i++) {
+        const n = P[i].n, dn = n[0] * dx + n[1] * dy + n[2] * dz;
+        if (dn > 1e-12) {
+          const t = (P[i].h - (n[0] * px + n[1] * py + n[2] * pz)) / dn;
+          if (t < tMin) { tMin = t; hit = i; }
+        }
+      }
+      if (tMin < 0) tMin = 0;
+      if (hit < 0 || s + tMin >= maxLen) {
+        const r = maxLen - s;
+        B.put(px + dx * r, py + dy * r, pz + dz * r, maxLen, -1);
+        break;
+      }
+      px += dx * tMin; py += dy * tMin; pz += dz * tMin; s += tMin;
+      B.put(px, py, pz, s, hit);
+      if (nb >= maxBounce) break;
+      const n = P[hit].n, k = 2 * (n[0] * dx + n[1] * dy + n[2] * dz);
+      dx -= k * n[0]; dy -= k * n[1]; dz -= k * n[2];
+      const l2 = Math.hypot(dx, dy, dz); dx /= l2; dy /= l2; dz /= l2;
+      nb++;
+    }
+    B.off[++B.nr] = B.nv;
+  }
+  function finishRays(B) {
+    const n = B.nv;
+    return { n: B.nr, off: B.off.slice(0, B.nr + 1), x: B.x.slice(0, n), y: B.y.slice(0, n), z: B.z.slice(0, n), s: B.s.slice(0, n), w: B.w.slice(0, n) };
+  }
+  // レイ i の弧長 s の位置を out に書き、そこまでの反射回数を返す
+  function rayPos(RS, i, s, out) {
+    const a = RS.off[i], b = RS.off[i + 1] - 1, S = RS.s;
+    if (s <= 0) { out[0] = RS.x[a]; out[1] = RS.y[a]; out[2] = RS.z[a]; return 0; }
+    if (s >= S[b]) { out[0] = RS.x[b]; out[1] = RS.y[b]; out[2] = RS.z[b]; return b - a - 1; }
+    let j = a;
+    while (S[j + 1] < s) j++;
+    const f = (s - S[j]) / (S[j + 1] - S[j]);
+    out[0] = RS.x[j] + (RS.x[j + 1] - RS.x[j]) * f;
+    out[1] = RS.y[j] + (RS.y[j + 1] - RS.y[j]) * f;
+    out[2] = RS.z[j] + (RS.z[j + 1] - RS.z[j]) * f;
+    return j - a;
+  }
+  // 折れ線レイと点 q の最近接：[弧長, 距離, その区間の単位方向 x,y,z]
+  function rayClosest(RS, i, q) {
+    const a = RS.off[i], b = RS.off[i + 1] - 1;
+    let best = Infinity, bs = 0, bx = 0, by = 0, bz = 0;
+    for (let j = a; j < b; j++) {
+      const ex = RS.x[j + 1] - RS.x[j], ey = RS.y[j + 1] - RS.y[j], ez = RS.z[j + 1] - RS.z[j];
+      const l2 = ex * ex + ey * ey + ez * ez;
+      if (l2 < 1e-18) continue;
+      let t = ((q[0] - RS.x[j]) * ex + (q[1] - RS.y[j]) * ey + (q[2] - RS.z[j]) * ez) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const cx = RS.x[j] + ex * t - q[0], cy = RS.y[j] + ey * t - q[1], cz = RS.z[j] + ez * t - q[2];
+      const d2 = cx * cx + cy * cy + cz * cz;
+      if (d2 < best) { best = d2; bs = RS.s[j] + (RS.s[j + 1] - RS.s[j]) * t; const l = Math.sqrt(l2); bx = ex / l; by = ey / l; bz = ez / l; }
+    }
+    return [bs, Math.sqrt(best), bx, by, bz];
+  }
+  // 中心方向 u のまわりの細い円錐（距離 L で横半径 rho の円板）に n 本のレイを張る
+  function coneRays(B, o, u, L, rho, n, phase, P, maxLen) {
+    let hx = 0, hy = 1, hz = 0;
+    if (Math.abs(u[1]) > 0.9) { hx = 1; hy = 0; }
+    let e1x = hy * u[2] - hz * u[1], e1y = hz * u[0] - hx * u[2], e1z = hx * u[1] - hy * u[0];
+    const l1 = Math.hypot(e1x, e1y, e1z); e1x /= l1; e1y /= l1; e1z /= l1;
+    const e2x = u[1] * e1z - u[2] * e1y, e2y = u[2] * e1x - u[0] * e1z, e2z = u[0] * e1y - u[1] * e1x;
+    for (let j = 0; j < n; j++) {
+      const r = rho * Math.sqrt((j + 0.5) / n), ph = phase + j * GOLDEN;
+      const a = r * Math.cos(ph), b = r * Math.sin(ph);
+      traceInto(B, o[0], o[1], o[2], u[0] * L + a * e1x + b * e2x, u[1] * L + a * e1y + b * e2y, u[2] * L + a * e1z + b * e2z, P, maxLen, 1e9);
+    }
+  }
+
+  // ---------- 密度 ----------
+  // 粒子ごとの「半径 R 以内にいる他粒子数」の平均 / V_ball ＝粒子雲の実効（自己重み付き）密度
+  function meanNeighborDensity(pos, n) {
+    const R = R_FOCUS, R2 = R * R, cells = new Map(), key = (ix, iy, iz) => ix + 128 * (iy + 128 * iz);
+    const ci = new Int32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const ix = Math.floor(pos[3 * i] / R) + 64, iy = Math.floor(pos[3 * i + 1] / R) + 64, iz = Math.floor(pos[3 * i + 2] / R) + 64;
+      ci[3 * i] = ix; ci[3 * i + 1] = iy; ci[3 * i + 2] = iz;
+      const k = key(ix, iy, iz); let c = cells.get(k);
+      if (!c) { c = []; cells.set(k, c); }
+      c.push(i);
+    }
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const x = pos[3 * i], y = pos[3 * i + 1], z = pos[3 * i + 2];
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+        const cell = cells.get(key(ci[3 * i] + a, ci[3 * i + 1] + b, ci[3 * i + 2] + c));
+        if (!cell) continue;
+        for (let q = 0; q < cell.length; q++) {
+          const j = cell[q]; if (j === i) continue;
+          const dx = pos[3 * j] - x, dy = pos[3 * j + 1] - y, dz = pos[3 * j + 2] - z;
+          if (dx * dx + dy * dy + dz * dz <= R2) sum++;
+        }
+      }
+    }
+    return sum / n / V_BALL;
+  }
+  const tmp3 = [0, 0, 0];
+  // 録音フェーズ時刻 t に B(r0,R) 内にいる波束粒子の割合
+  function fwdCapture(rec, t) {
+    const RS = rec.fwd, s = C_VIS * t, q = rec.src, R2 = R_FOCUS * R_FOCUS; let c = 0;
+    for (let i = 0; i < RS.n; i++) {
+      rayPos(RS, i, s, tmp3);
+      const dx = tmp3[0] - q[0], dy = tmp3[1] - q[1], dz = tmp3[2] - q[2];
+      if (dx * dx + dy * dy + dz * dz <= R2) c++;
+    }
+    return c / RS.n;
+  }
+  // 逆再生時刻 tp（逆再生開始からの秒）に B(r0,R) 内にいる波束粒子の割合。未発射の粒子は分母に残る
+  function revCapture(pb, tp) {
+    const RS = pb.bundles, q = pb.rec.src, R2 = R_FOCUS * R_FOCUS, delta = pb.delta; let c = 0;
+    for (let i = 0; i < RS.n; i++) {
+      const s = C_VIS * (tp - delta[(i / N_BUNDLE) | 0]);
+      if (s <= 0) continue;
+      rayPos(RS, i, s, tmp3);
+      const dx = tmp3[0] - q[0], dy = tmp3[1] - q[1], dz = tmp3[2] - q[2];
+      if (dx * dx + dy * dy + dz * dz <= R2) c++;
+    }
+    return c / RS.n;
+  }
+
+  // ---------- 録音（インパルス応答） ----------
+  const recCache = new Map(), pbCache = new Map();
+  const srcKey = (s) => s[0].toFixed(4) + ',' + s[1].toFixed(4) + ',' + s[2].toFixed(4);
+  function cachePut(map, key, val, limit) {
+    if (map.size >= limit) map.delete(map.keys().next().value);
+    map.set(key, val);
+  }
+  function getRec(src, wall) {
+    const key = srcKey(src) + '@' + wallKey(wall);
+    let rec = recCache.get(key);
+    if (rec) return rec;
+    const geom = makeGeom(wall), P = geom.planes;
+    const paths = ismPaths(src, geom), n = paths.length, st = pathStats(paths);
+    let specMax = 0, lenErrMax = 0;
+    const tau = new Float64Array(n), L = new Float64Array(n), amp = new Float64Array(n), order = new Int8Array(n), spk = new Int8Array(n);
+    paths.forEach((p, k) => {
+      tau[k] = p.tau; L[k] = p.L; amp[k] = p.amp; order[k] = p.order; spk[k] = p.spk;
+      specMax = Math.max(specMax, specularErrDeg(p, P)); lenErrMax = Math.max(lenErrMax, p.lenErr);
+    });
+    // 計測用の波束：音源から、各経路の出発方向のまわりへ。録音窓いっぱい（70 m）まで反射追跡
+    let B = new RayBuilder(n * N_BUNDLE, n * N_BUNDLE * 9);
+    paths.forEach((p, k) => coneRays(B, src, p.dDep, p.L, RHO_BUNDLE, N_BUNDLE, 6.2831853 * hash01(k), P, L_MAX));
+    const fwd = finishRays(B);
+    rec = { key, src: src.slice(), wall: { off: wall.off, tilt: wall.tilt }, geom, paths, n, tau, L, amp, order, spk,
+      tauMean: st.tauMean, tauStd: st.tauStd, recSpreadPct: st.recSpreadPct, byOrder: st.byOrder,
+      specMaxDeg: specMax, lenErrMax, fwd };
+    // 表示用の全方位波面（フィボナッチ球）。どの計測値にも使わないので、初めて描くときに作る
+    let front = null;
+    Object.defineProperty(rec, 'front', { get() {
+      if (!front) {
+        const F = new RayBuilder(N_FRONT, N_FRONT * (FRONT_BOUNCES + 2));
+        for (let i = 0; i < N_FRONT; i++) {
+          const y = 1 - 2 * (i + 0.5) / N_FRONT, r = Math.sqrt(1 - y * y), ph = i * GOLDEN;
+          traceInto(F, src[0], src[1], src[2], r * Math.cos(ph), y, r * Math.sin(ph), P, L_MAX, FRONT_BOUNCES);
+        }
+        front = finishRays(F);
+      }
+      return front;
+    } });
+    // 発散中盤の拡散状態：粒子雲の実効密度と、B(r0,R) の捕捉率の最大値
+    const tDiff = T_DIFF_FRAC * T_REC, pos = new Float64Array(fwd.n * 3);
+    for (let i = 0; i < fwd.n; i++) { rayPos(fwd, i, C_VIS * tDiff, tmp3); pos[3 * i] = tmp3[0]; pos[3 * i + 1] = tmp3[1]; pos[3 * i + 2] = tmp3[2]; }
+    rec.rhoCloud = meanNeighborDensity(pos, fwd.n);
+    rec.capMid = fwdCapture(rec, tDiff);
+    let capMax = 0;
+    for (let q = 0; q <= 30; q++) capMax = Math.max(capMax, fwdCapture(rec, (0.4 + 0.01 * q) * T_REC));
+    rec.capMidMax = capMax;
+    cachePut(recCache, key, rec, 14);
+    return rec;
+  }
+
+  // ---------- 逆再生（LIFO・現在の壁に対する独立追跡） ----------
+  function centralRays(rec, geom) {
+    const B = new RayBuilder(rec.n, rec.n * 8), P = geom.planes;
+    for (let k = 0; k < rec.n; k++) {
+      const p = rec.paths[k], o = geom.speakers[p.spk].pos;      // スピーカーは現在の壁に追従した位置
+      traceInto(B, o[0], o[1], o[2], -p.dArr[0], -p.dArr[1], -p.dArr[2], P, p.L + C_VIS * T_HOLD, 1e9);
+    }
+    return finishRays(B);
+  }
+  function arrivalStats(rec, central) {
+    const n = rec.n, tStar = new Float64Array(n), dMin = new Float64Array(n), delta = new Float64Array(n), miss = new Int8Array(n);
+    const adir = new Float64Array(n * 3);
+    let m = 0, md = 0, mx = 0; const cen = [0, 0, 0];
+    for (let k = 0; k < n; k++) {
+      delta[k] = T_REC - rec.tau[k];                              // LIFO：最後に届いた波を最初に出す
+      const c = rayClosest(central, k, rec.src);
+      tStar[k] = delta[k] + c[0] / C_VIS; dMin[k] = c[1]; miss[k] = c[1] > MISS_TOL ? 1 : 0;
+      adir[3 * k] = c[2]; adir[3 * k + 1] = c[3]; adir[3 * k + 2] = c[4];
+      m += tStar[k]; md += c[1]; if (c[1] > mx) mx = c[1];
+      rayPos(central, k, c[0], tmp3); cen[0] += tmp3[0] / n; cen[1] += tmp3[1] / n; cen[2] += tmp3[2] / n;
+    }
+    m /= n; let v = 0, nMiss = 0;
+    for (let k = 0; k < n; k++) { v += (tStar[k] - m) * (tStar[k] - m); nMiss += miss[k]; }
+    const sd = Math.sqrt(v / n);
+    return { tStar, dMin, delta, miss, adir, tStarMean: m, tStarStd: sd, arrSpreadPct: 100 * sd / rec.tauMean,
+      meanMiss: md / n, maxMiss: mx, missCount: nMiss, centroid: cen };
+  }
+  // 検証用：1 本のレイを壁 wall の中で鏡面反射追跡し、折れ点の列を返す（鏡像法とは別経路の計算）
+  function traceRay(o, d, wall, maxLen, maxBounce) {
+    const B = new RayBuilder(1, 256);
+    traceInto(B, o[0], o[1], o[2], d[0], d[1], d[2], makeGeom(wall).planes, maxLen, maxBounce === undefined ? 1e9 : maxBounce);
+    const RS = finishRays(B), pts = [];
+    for (let i = RS.off[0]; i < RS.off[1]; i++) pts.push([RS.x[i], RS.y[i], RS.z[i]]);
+    return pts;
+  }
+  // 壁をドラッグしている最中の軽い見積り（中心レイだけ）
+  function playbackStats(rec, wall) {
+    const geom = makeGeom(wall);
+    const st = arrivalStats(rec, centralRays(rec, geom));
+    return { arrSpreadPct: st.arrSpreadPct, meanMissDist: st.meanMiss, maxMissDist: st.maxMiss, missCount: st.missCount };
+  }
+  // 波動重畳による焦点近傍の場：各到達をガウスパルスの球面波として足す
+  function buildPsf(rec, pb) {
+    const n = rec.n, cx = new Float64Array(n), cy = new Float64Array(n), cz = new Float64Array(n), w = new Float64Array(n);
+    let sumW = 0;
+    for (let k = 0; k < n; k++) {
+      const a = pb.central.off[k], L = rec.L[k];
+      const nb = rayPos(pb.central, k, L, tmp3), j = a + nb;
+      let ex = pb.central.x[j + 1] - pb.central.x[j], ey = pb.central.y[j + 1] - pb.central.y[j], ez = pb.central.z[j + 1] - pb.central.z[j];
+      const l = Math.hypot(ex, ey, ez) || 1; ex /= l; ey /= l; ez /= l;
+      cx[k] = tmp3[0] - ex * L; cy[k] = tmp3[1] - ey * L; cz[k] = tmp3[2] - ez * L;   // 折り返しをほどいた仮想音源
+      w[k] = rec.amp[k] * rec.amp[k]; sumW += w[k];
+    }
+    // パルスが届く殻 |r − c_k| ∈ [L−6σ, L+6σ] の外は寄与ゼロとして早期に飛ばす
+    const lo2 = new Float64Array(n), hi2 = new Float64Array(n);
+    for (let k = 0; k < n; k++) { const a = Math.max(0, rec.L[k] - 6 * SIGMA_PULSE), b = rec.L[k] + 6 * SIGMA_PULSE; lo2[k] = a * a; hi2[k] = b * b; }
+    const psf = { n, cx, cy, cz, w, L: rec.L, lo2, hi2, sumW };
+    const q = rec.src, p0 = psfField(psf, q[0], q[1], q[2]);
+    let sum = 0, mx = 0, cnt = 0; const P = pb.geom.planes;
+    for (let i = 0; i < 160; i++) {
+      const y = 1 - 2 * (i + 0.5) / 160, r = Math.sqrt(1 - y * y), ph = i * GOLDEN;
+      for (let ri = 0; ri < 4; ri++) {
+        const rad = R_FOCUS * (2 + ri * 2 / 3);
+        const p = [q[0] + rad * r * Math.cos(ph), q[1] + rad * y, q[2] + rad * r * Math.sin(ph)];
+        let inside = true;
+        for (const pl of P) if (dot(pl.n, p) > pl.h) { inside = false; break; }
+        if (!inside) continue;
+        const f = psfField(psf, p[0], p[1], p[2]); sum += f * f; if (f * f > mx) mx = f * f; cnt++;
+      }
+    }
+    psf.coherence = p0 / sumW;
+    psf.peakToBackground = p0 * p0 / (sum / Math.max(1, cnt));
+    psf.peakToMaxSidelobe = p0 * p0 / mx;
+    psf.shellSamples = cnt;
+    return psf;
+  }
+  function psfField(psf, x, y, z) {
+    const inv = 1 / (2 * SIGMA_PULSE * SIGMA_PULSE), n = psf.n, cx = psf.cx, cy = psf.cy, cz = psf.cz, L = psf.L, w = psf.w, lo2 = psf.lo2, hi2 = psf.hi2;
+    let p = 0;
+    for (let k = 0; k < n; k++) {
+      const dx = x - cx[k], dy = y - cy[k], dz = z - cz[k], d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < lo2[k] || d2 > hi2[k]) continue;
+      const e = Math.sqrt(d2) - L[k];
+      p += w[k] * Math.exp(-e * e * inv);
+    }
+    return p;
+  }
+  // r0 を通る水平断面（一辺 2*half）。完全集束時のピークを 1 とする
+  function psfSlice(pb, N, half) {
+    if (pb.slice && pb.slice.N === N) return pb.slice;
+    const data = new Float32Array(N * N), q = pb.rec.src;
+    for (let iz = 0; iz < N; iz++) for (let ix = 0; ix < N; ix++) {
+      const x = q[0] + ((ix + 0.5) / N * 2 - 1) * half, z = q[2] + ((iz + 0.5) / N * 2 - 1) * half;
+      data[iz * N + ix] = psfField(pb.psf, x, q[1], z) / pb.psf.sumW;
+    }
+    pb.slice = { N, half, data };
+    return pb.slice;
+  }
+  function getPb(rec, wall) {
+    const key = rec.key + '>' + wallKey(wall);
+    let pb = pbCache.get(key);
+    if (pb && pb.rec === rec) return pb;
+    const geom = makeGeom(wall), P = geom.planes;
+    const central = centralRays(rec, geom), st = arrivalStats(rec, central);
+    pb = Object.assign({ key, rec, wall: { off: wall.off, tilt: wall.tilt }, geom, stale: !sameWall(wall, rec.wall), central }, st);
+    // 波束と表示用キャップ：スピーカーから逆到来方向 −d_k のまわりへ
+    let B = new RayBuilder(rec.n * N_BUNDLE, rec.n * N_BUNDLE * 8), B2 = new RayBuilder(rec.n * N_CAP, rec.n * N_CAP * 8);
+    for (let k = 0; k < rec.n; k++) {
+      const p = rec.paths[k], o = geom.speakers[p.spk].pos, u = [-p.dArr[0], -p.dArr[1], -p.dArr[2]];
+      const maxLen = p.L + C_VIS * T_HOLD, ph = 6.2831853 * hash01(k + 7919);
+      coneRays(B, o, u, p.L, RHO_BUNDLE, N_BUNDLE, ph, P, maxLen);
+      coneRays(B2, o, u, p.L, RHO_CAP, N_CAP, ph * 1.7, P, maxLen);
+    }
+    pb.bundles = finishRays(B); pb.caps = finishRays(B2);
+    pb.captureAtFocus = revCapture(pb, T_REC);
+    let pc = 0;
+    for (let k = 0; k < rec.n; k++) {
+      rayPos(central, k, rec.L[k], tmp3);
+      if (len(sub(tmp3, rec.src)) <= R_FOCUS) pc++;
+    }
+    pb.pathCaptureAtFocus = pc / rec.n;
+    let cc = 0; const q = rec.src;                          // 参考：表示用の広いキャップの捕捉率
+    for (let i = 0; i < pb.caps.n; i++) {
+      rayPos(pb.caps, i, rec.L[(i / N_CAP) | 0], tmp3);
+      if (len(sub(tmp3, q)) <= R_FOCUS) cc++;
+    }
+    pb.capCaptureAtFocus = cc / pb.caps.n;
+    pb.psf = buildPsf(rec, pb);
+    cachePut(pbCache, key, pb, 18);
+    return pb;
+  }
+
+  // ---------- 決定論タイムライン ----------
+  const progCache = new Map();
+  function getProgram(seed) {
+    let p = progCache.get(seed);
+    if (p) return p;
+    const ps = shuffled(SRC_CANDS.length, seed ^ 0x51ED270B), pw = shuffled(WALL_PRESETS.length, (seed * 31 + 17) | 0);
+    p = { src: (k) => SRC_CANDS[ps[k % ps.length]],
+      wall: (k) => (k <= 0 ? { off: 0, tilt: 0 } : WALL_PRESETS[pw[(k - 1) % pw.length]]) };
+    progCache.set(seed, p);
+    return p;
+  }
+  function fullPhase(u) {
+    const b1 = T_REC, b2 = T_REC + T_TURN, b3 = T_FOCUS;
+    if (u < b1 - EPS) return { phase: 'record', tPhase: Math.max(0, u), phaseDur: T_REC };
+    if (u < b2 - EPS) return { phase: 'turn', tPhase: Math.max(0, u - b1), phaseDur: T_TURN };
+    if (u < b3 - EPS) return { phase: 'playback', tPhase: Math.max(0, u - b2), phaseDur: T_REC };
+    return { phase: 'focus', tPhase: Math.max(0, u - b3), phaseDur: T_HOLD };
+  }
+  function stalePhase(u) {
+    if (u < T_MOVE - EPS) return { phase: 'move', tPhase: Math.max(0, u), phaseDur: T_MOVE };
+    if (u < T_MOVE + T_REC - EPS) return { phase: 'playback', tPhase: Math.max(0, u - T_MOVE), phaseDur: T_REC };
+    return { phase: 'focus', tPhase: Math.max(0, u - T_MOVE - T_REC), phaseDur: T_HOLD };
+  }
+  function mkFull(t, branch, cycle, u, S, Wr, Wp) {
+    const ph = fullPhase(u), rec = getRec(S, Wr), pb = getPb(rec, Wp);
+    let wallShown = Wp;
+    if (pb.stale) {                    // 固定条件ブランチの reRecord:false だけ：反転の間に壁が動く
+      if (ph.phase === 'record') wallShown = Wr;
+      else if (ph.phase === 'turn') wallShown = lerpWall(Wr, Wp, smooth(ph.tPhase / T_TURN));
+    }
+    return Object.assign({ t, branch, cycle, type: 'full', u, cycleDur: CYCLE_FULL, src: S, recWall: Wr, playWall: Wp,
+      wallShown, rec, pb, tFocusAbs: t - u + T_FOCUS }, ph);
+  }
+  function mkStale(t, branch, cycle, u, S, W0, W1) {
+    const ph = stalePhase(u), rec = getRec(S, W0), pb = getPb(rec, W1);
+    const wallShown = ph.phase === 'move' ? lerpWall(W0, W1, smooth(ph.tPhase / (T_MOVE * 0.8))) : W1;
+    return Object.assign({ t, branch, cycle, type: 'stale', u, cycleDur: CYCLE_STALE, src: S, recWall: W0, playWall: W1,
+      wallShown, rec, pb, tFocusAbs: t - u + T_MOVE + T_REC }, ph);
+  }
+  const FIXED_KEYS = ['wallOffset', 'wallTiltDeg', 'sourcePos', 'reRecord'];
+  const isFixed = (p) => !!p && FIXED_KEYS.some((k) => p[k] !== undefined && p[k] !== null);
+  function parseSrc(v) {
+    if (Array.isArray(v) && v.length >= 3) return [+v[0], +v[1], +v[2]];
+    if (v && typeof v === 'object' && 'x' in v) return [+v.x, +v.y, +v.z];
+    return null;
+  }
+  // 時刻 → そのサイクルの音源・録音時の壁・再生時の壁（ここでは何も計算しない）
+  function plan(t, params) {
+    params = params || {};
+    t = Number.isFinite(+t) ? Math.max(0, +t) : 0;
+    const seed = (params.seed === undefined || params.seed === null) ? DEFAULT_SEED : (params.seed >>> 0);
+    const prog = getProgram(seed);
+    if (!isFixed(params)) {
+      const k = Math.floor((t + EPS) / STORY), u = Math.max(0, t - k * STORY);
+      const S = prog.src(k), W0 = prog.wall(k), W1 = prog.wall(k + 1);
+      if (u < CYCLE_FULL - EPS) return { t, seed, story: k, branch: 'story', type: 'full', cycle: 3 * k, u, src: S, recWall: W0, playWall: W0 };
+      if (u < CYCLE_FULL + CYCLE_STALE - EPS) return { t, seed, story: k, branch: 'story', type: 'stale', cycle: 3 * k + 1, u: u - CYCLE_FULL, src: S, recWall: W0, playWall: W1 };
+      return { t, seed, story: k, branch: 'story', type: 'full', cycle: 3 * k + 2, u: Math.max(0, u - CYCLE_FULL - CYCLE_STALE), src: S, recWall: W1, playWall: W1 };
+    }
+    const cyc = Math.floor((t + EPS) / CYCLE_FULL), u = Math.max(0, t - cyc * CYCLE_FULL);
+    const Wr0 = { off: 0, tilt: 0 };
+    let S = parseSrc(params.sourcePos) || prog.src(0);
+    const Wp = clampWall({ off: params.wallOffset === undefined ? 0 : params.wallOffset, tilt: params.wallTiltDeg === undefined ? 0 : params.wallTiltDeg });
+    const stale = params.reRecord === false;
+    S = clampSrc(S, stale ? [Wr0, Wp] : [Wp]);
+    return { t, seed, story: 0, branch: 'fixed', type: 'full', cycle: cyc, u, src: S, recWall: stale ? Wr0 : Wp, playWall: Wp };
+  }
+  function locate(t, params) {
+    const p = plan(t, params);
+    const loc = p.type === 'stale' ? mkStale(p.t, p.branch, p.cycle, p.u, p.src, p.recWall, p.playWall) : mkFull(p.t, p.branch, p.cycle, p.u, p.src, p.recWall, p.playWall);
+    loc.story = p.story; loc.seed = p.seed;
+    return loc;
+  }
+  function stateFromLoc(loc) {
+    const rec = loc.rec, pb = loc.pb, nPart = rec.fwd.n;
+    let cap = 0, vol = rec.geom.volume, tWave = 0;
+    if (loc.phase === 'record') { cap = fwdCapture(rec, loc.tPhase); tWave = loc.tPhase; }
+    else if (loc.phase === 'turn') { cap = fwdCapture(rec, T_REC); tWave = T_REC; }
+    else if (loc.phase === 'playback') { cap = revCapture(pb, loc.tPhase); vol = pb.geom.volume; tWave = loc.tPhase; }
+    else if (loc.phase === 'focus') { cap = revCapture(pb, T_REC + loc.tPhase); vol = pb.geom.volume; tWave = T_REC + loc.tPhase; }
+    const capF = pb.captureAtFocus;
+    return {
+      t: loc.t, cycle: loc.cycle, phase: loc.phase, phaseLabel: PHASE_JA[loc.phase], phaseTime: loc.tPhase, phaseDuration: loc.phaseDur,
+      branch: loc.branch, cycleType: loc.type, story: loc.story | 0, stale: pb.stale, seed: loc.seed,
+      focusPos: rec.src.slice(), sourcePos: loc.src.slice(), arrivalCentroid: pb.centroid.slice(),
+      wall: { offset: loc.wallShown.off, tiltDeg: loc.wallShown.tilt },
+      recordWall: { offset: rec.wall.off, tiltDeg: rec.wall.tilt }, playbackWall: { offset: pb.wall.off, tiltDeg: pb.wall.tilt },
+      speakerCount: rec.geom.speakers.length, pathCount: rec.n, pathsByOrder: rec.byOrder.slice(), particleCount: nPart,
+      recSpreadPct: rec.recSpreadPct, arrSpreadPct: pb.arrSpreadPct, meanMissDist: pb.meanMiss, maxMissDist: pb.maxMiss, missPathCount: pb.missCount,
+      captureFraction: cap, concentrationVsHall: cap * vol / V_BALL, concentrationVsCloud: cap * nPart / V_BALL / rec.rhoCloud,
+      captureAtFocus: capF, pathCaptureAtFocus: pb.pathCaptureAtFocus, wideCapCaptureAtFocus: pb.capCaptureAtFocus,
+      concentrationVsHallAtFocus: capF * pb.geom.volume / V_BALL, concentrationVsCloudAtFocus: capF * nPart / V_BALL / rec.rhoCloud,
+      captureMidDiverge: rec.capMid, captureMidDivergeMax: rec.capMidMax,
+      specularMaxErrDeg: rec.specMaxDeg, pathLengthCheckMax: rec.lenErrMax,
+      psfCoherence: pb.psf.coherence, peakToBackground: pb.psf.peakToBackground, peakToMaxSidelobe: pb.psf.peakToMaxSidelobe,
+      focusTime: loc.tFocusAbs, tRec: T_REC, waveClock: tWave, realMs: tWave * 1000 / SLOW, slowFactor: SLOW, cVis: C_VIS, cReal: C_REAL,
+      focusRadius: R_FOCUS,
+    };
+  }
+  const getState = (t, params) => stateFromLoc(locate(t, params));
+  function schedule(params) {
+    const s = { cycleSeconds: CYCLE_FULL, tRec: T_REC, tTurn: T_TURN, tHold: T_HOLD,
+      tDivergeMid: T_DIFF_FRAC * T_REC, tTurnStart: T_REC, tTurnMid: T_REC + T_TURN / 2, tPlaybackStart: T_REC + T_TURN,
+      tFocus: T_FOCUS, tTitle: T_FOCUS };
+    if (!isFixed(params)) Object.assign(s, { storySeconds: STORY, tWallMoveStart: CYCLE_FULL, tStalePlaybackStart: CYCLE_FULL + T_MOVE,
+      tStaleFocus: CYCLE_FULL + T_MOVE + T_REC, tReRecordStart: CYCLE_FULL + CYCLE_STALE, tReFocus: CYCLE_FULL + CYCLE_STALE + T_FOCUS });
+    return s;
+  }
+
+  // ---------- 数値ゲートの実測 ----------
+  function gateRow(rec, pb) {
+    const nPart = rec.fwd.n, capF = pb.captureAtFocus;
+    return { source: rec.src.slice(), recWall: rec.wall, playWall: pb.wall, stale: pb.stale,
+      speakers: rec.geom.speakers.length, paths: rec.n, byOrder: rec.byOrder.slice(), particles: nPart,
+      recSpreadPct: rec.recSpreadPct, specularMaxErrDeg: rec.specMaxDeg, pathLengthCheckMax: rec.lenErrMax,
+      arrSpreadPct: pb.arrSpreadPct, meanMissDist: pb.meanMiss, maxMissDist: pb.maxMiss, missPaths: pb.missCount,
+      captureAtFocus: capF, pathCaptureAtFocus: pb.pathCaptureAtFocus, wideCapCaptureAtFocus: pb.capCaptureAtFocus,
+      concentrationVsHall: capF * pb.geom.volume / V_BALL, concentrationVsCloud: capF * nPart / V_BALL / rec.rhoCloud,
+      rhoFocus: capF * nPart / V_BALL, rhoHall: nPart / pb.geom.volume, rhoCloud: rec.rhoCloud,
+      captureMidDiverge: rec.capMid, captureMidDivergeMax: rec.capMidMax,
+      psfCoherence: pb.psf.coherence, peakToBackground: pb.psf.peakToBackground, peakToMaxSidelobe: pb.psf.peakToMaxSidelobe };
+  }
+  function passFull(g) {
+    return g.speakers >= 8 && g.paths >= 48 && g.particles >= 1500 && g.recSpreadPct >= 15 && g.specularMaxErrDeg <= 0.1 &&
+      g.arrSpreadPct <= 1 && g.meanMissDist <= 0.05 && g.captureAtFocus >= 0.8 && g.concentrationVsHall >= 10 &&
+      g.concentrationVsCloud >= 10 && g.captureMidDivergeMax <= 0.1 && g.peakToBackground >= 10;
+  }
+  function verify(params) {
+    params = params || {};
+    const seed = (params.seed === undefined || params.seed === null) ? DEFAULT_SEED : (params.seed >>> 0);
+    const prog = getProgram(seed), S0 = prog.src(0), W0 = prog.wall(0), W1 = prog.wall(1);
+    const recA = getRec(S0, W0), base = gateRow(recA, getPb(recA, W0));
+    const stale = gateRow(recA, getPb(recA, W1));
+    const recB = getRec(S0, W1), rerecorded = gateRow(recB, getPb(recB, W1));
+    const sweep = [];
+    for (let k = 0; k < SRC_CANDS.length; k++) {
+      const S = prog.src(k), Wa = prog.wall(k), Wb = prog.wall(k + 1);
+      const r1 = getRec(S, Wa), r2 = getRec(S, Wb);
+      sweep.push({ story: k, full: gateRow(r1, getPb(r1, Wa)), stale: gateRow(r1, getPb(r1, Wb)), rerecorded: gateRow(r2, getPb(r2, Wb)) });
+    }
+    const agg = (sel, f) => { const v = sweep.map(sel).map(f); return { min: Math.min(...v), max: Math.max(...v) }; };
+    const fulls = (f) => { const a = agg((s) => s.full, f), b = agg((s) => s.rerecorded, f); return { min: Math.min(a.min, b.min), max: Math.max(a.max, b.max) }; };
+    return {
+      constants: { cReal: C_REAL, cVis: C_VIS, slowFactor: SLOW, tRec: T_REC, lMax: L_MAX, hall: HALL, lMin: L_MIN,
+        focusRadius: R_FOCUS, focusRadiusOverLmin: R_FOCUS / L_MIN, tDiff: T_DIFF_FRAC * T_REC, sigmaPulse: SIGMA_PULSE,
+        bundlePerPath: N_BUNDLE, bundleRadius: RHO_BUNDLE },
+      seed, base, stale, rerecorded,
+      pass: {
+        base: passFull(base),
+        staleBreaks: stale.arrSpreadPct > 1 && stale.meanMissDist > 0.05,
+        rerecordedRestores: passFull(rerecorded) && len(sub(rerecorded.source, base.source)) === 0,
+        sweepAllFull: sweep.every((s) => passFull(s.full) && passFull(s.rerecorded)),
+        sweepAllStaleBreak: sweep.every((s) => s.stale.arrSpreadPct > 1 && s.stale.meanMissDist > 0.05),
+      },
+      sweepSummary: {
+        configurations: sweep.length * 2,
+        paths: fulls((g) => g.paths), recSpreadPct: fulls((g) => g.recSpreadPct), specularMaxErrDeg: fulls((g) => g.specularMaxErrDeg),
+        arrSpreadPct: fulls((g) => g.arrSpreadPct), meanMissDist: fulls((g) => g.meanMissDist), captureAtFocus: fulls((g) => g.captureAtFocus),
+        concentrationVsHall: fulls((g) => g.concentrationVsHall), concentrationVsCloud: fulls((g) => g.concentrationVsCloud),
+        captureMidDivergeMax: fulls((g) => g.captureMidDivergeMax), peakToBackground: fulls((g) => g.peakToBackground),
+        staleArrSpreadPct: agg((s) => s.stale, (g) => g.arrSpreadPct), staleMeanMissDist: agg((s) => s.stale, (g) => g.meanMissDist),
+        staleCaptureAtFocus: agg((s) => s.stale, (g) => g.captureAtFocus),
+      },
+      sweep,
+    };
+  }
+
+  root.TRFCore = {
+    K: { C_REAL, C_VIS, SLOW, T_REC, T_TURN, T_HOLD, T_MOVE, T_FOCUS, CYCLE_FULL, CYCLE_STALE, STORY, L_MAX, HALL, L_MIN, R_FOCUS, V_BALL,
+      CLEAR, STANDOFF, WALL_LIM, BETA, N_BUNDLE, N_CAP, N_FRONT, RHO_BUNDLE, RHO_CAP, T_DIFF_FRAC, MISS_TOL, DEFAULT_SEED, PHASE_JA },
+    makeGeom, clampWall, clampSrc, minClearance, sameWall, lerpWall, ismPaths, pathStats, specularErrDeg,
+    getRec, getPb, playbackStats, traceRay, psfSlice, rayPos, fwdCapture, revCapture,
+    fullPhase, stalePhase, plan, locate, stateFromLoc, getState, schedule, verify, getProgram, smooth,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+/*CORE-END*/
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const Core = window.TRFCore, K = Core.K;
+const $ = (id) => document.getElementById(id);
+const DEG = Math.PI / 180;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const errors = [];
+addEventListener('error', (e) => errors.push(String(e.message)));
+addEventListener('unhandledrejection', (e) => errors.push(String(e.reason)));
+
+// ============================================================ renderer / scene
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setClearColor(0x04060b, 1);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(34, 1, 0.5, 400);
+const CAM_TARGET = new THREE.Vector3(0.3, 4.7, 0);
+const U = { uPal: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uScale: { value: 1 }, uPx: { value: 1 } };
+
+// 録音（寒色）→ 逆再生（暖色）の配色。kind: 0 直接 / 1 一次 / 2 二次 / 3 以上 = 外れたレイ
+const PAL = /* glsl */`
+  uniform float uPal;
+  vec3 palColor(float kind) {
+    vec3 a = kind < 0.5 ? vec3(0.92, 0.97, 1.00) : (kind < 1.5 ? vec3(0.34, 0.80, 1.00) : vec3(0.52, 0.56, 1.00));
+    vec3 b = kind < 0.5 ? vec3(1.00, 0.96, 0.86) : (kind < 1.5 ? vec3(1.00, 0.74, 0.28) : vec3(1.00, 0.50, 0.22));
+    return kind > 2.5 ? vec3(1.00, 0.26, 0.52) : mix(a, b, uPal);
+  }`;
+const ADD = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending };
+
+// ---- 背景グラデーション
+const bg = new THREE.Mesh(
+  new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)),
+  new THREE.ShaderMaterial({
+    uniforms: { uPal: U.uPal, uAspect: { value: 1 } }, depthTest: false, depthWrite: false,
+    vertexShader: `varying vec2 vP; void main(){ vP = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: `varying vec2 vP; uniform float uPal; uniform float uAspect;
+      void main(){
+        vec2 p = vec2(vP.x * uAspect, vP.y + 0.12); float r2 = dot(p, p);
+        vec3 c = mix(vec3(0.040, 0.066, 0.118), vec3(0.100, 0.064, 0.046), uPal) * exp(-r2 * 0.85) + vec3(0.011, 0.015, 0.025);
+        c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  }));
+bg.frustumCulled = false; bg.renderOrder = -100; scene.add(bg);
+scene.add(new THREE.HemisphereLight(0xbcd4ff, 0x0d1018, 1.3));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(-10, 24, 30); scene.add(sun);
+
+// ---- ホール（内向きの面だけ描く＝手前の壁は透ける）
+const wallPos = new Float32Array(72), wallUV = new Float32Array(48), wallId = new Float32Array(24);
+const wallGeo = new THREE.BufferGeometry();
+wallGeo.setAttribute('position', new THREE.BufferAttribute(wallPos, 3).setUsage(THREE.DynamicDrawUsage));
+wallGeo.setAttribute('aUV', new THREE.BufferAttribute(wallUV, 2).setUsage(THREE.DynamicDrawUsage));
+wallGeo.setAttribute('aWall', new THREE.BufferAttribute(wallId, 1));
+const wallMat = new THREE.ShaderMaterial({
+  uniforms: { uHot: { value: 0 }, uPal: U.uPal }, transparent: true, depthWrite: false,
+  vertexShader: `attribute vec2 aUV; attribute float aWall; varying vec2 vUV; varying float vWall;
+    void main(){ vUV = aUV; vWall = aWall; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec2 vUV; varying float vWall; uniform float uHot; uniform float uPal;
+    float grid(vec2 p){ vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p); return 1.0 - min(min(g.x, g.y), 1.0); }
+    void main(){
+      bool mov = abs(vWall - 1.0) < 0.5; bool flr = abs(vWall - 2.0) < 0.5;
+      float a = 0.030 + grid(vUV) * 0.045 + grid(vUV / 5.0) * 0.10;
+      vec3 c = mix(vec3(0.36, 0.56, 0.92), vec3(0.80, 0.62, 0.50), uPal * 0.5);
+      if (flr) a *= 1.35;
+      if (mov) { c = vec3(1.0, 0.72, 0.30); a = a * 1.5 + 0.035 + uHot * 0.10; }
+      gl_FragColor = vec4(c, a);
+    }`,
+});
+const wallMesh = new THREE.Mesh(wallGeo, wallMat); wallMesh.frustumCulled = false; wallMesh.renderOrder = 1; scene.add(wallMesh);
+const edgePos = new Float32Array(72), edgeCol = new Float32Array(72);
+const edgeGeo = new THREE.BufferGeometry();
+edgeGeo.setAttribute('position', new THREE.BufferAttribute(edgePos, 3).setUsage(THREE.DynamicDrawUsage));
+edgeGeo.setAttribute('color', new THREE.BufferAttribute(edgeCol, 3));
+const edges = new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false }));
+edges.frustumCulled = false; edges.renderOrder = 2; scene.add(edges);
+
+// ---- スピーカー
+const N_SPK = Core.makeGeom({ off: 0, tilt: 0 }).speakers.length;
+const spkBox = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 0.9, 0.42), new THREE.MeshStandardMaterial({ color: 0x46546e, roughness: 0.5, metalness: 0.3, emissive: 0x0b1220 }), N_SPK);
+const spkCone = new THREE.InstancedMesh(new THREE.CircleGeometry(0.23, 24), new THREE.MeshBasicMaterial({ color: 0xffffff }), N_SPK);
+spkBox.frustumCulled = spkCone.frustumCulled = false; scene.add(spkBox, spkCone);
+const brPos = new Float32Array(N_SPK * 6), brGeo = new THREE.BufferGeometry();
+brGeo.setAttribute('position', new THREE.BufferAttribute(brPos, 3).setUsage(THREE.DynamicDrawUsage));
+const brackets = new THREE.LineSegments(brGeo, new THREE.LineBasicMaterial({ color: 0x5b6a86, transparent: true, opacity: 0.8 }));
+brackets.frustumCulled = false; scene.add(brackets);
+
+// ---- 太線（スクリーン空間で幅を持つインスタンス矩形。全経路を1ドローコールで描く）
+const LINE_VS = /* glsl */`
+  attribute vec3 iA; attribute vec3 iB; attribute vec2 iS; attribute vec4 iInfo;
+  uniform vec2 uRes; uniform float uWidth; uniform float uNear;
+  varying float vS; varying float vSide; varying vec4 vInfo;
+  void main(){
+    vec4 a = modelViewMatrix * vec4(iA, 1.0), b = modelViewMatrix * vec4(iB, 1.0);
+    float sa = iS.x, sb = iS.y, zn = -uNear;
+    vInfo = iInfo; vSide = position.y; vS = sa;
+    if (a.z > zn && b.z > zn) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    if (a.z > zn) { float t = (zn - b.z) / (a.z - b.z); a = mix(b, a, t); sa = mix(sb, sa, t); }
+    else if (b.z > zn) { float t = (zn - a.z) / (b.z - a.z); b = mix(a, b, t); sb = mix(sa, sb, t); }
+    vec4 ca = projectionMatrix * a, cb = projectionMatrix * b;
+    vec2 dir = (cb.xy / cb.w - ca.xy / ca.w) * uRes;
+    float l = length(dir);
+    dir = l > 1e-4 ? dir / l : vec2(1.0, 0.0);
+    vec2 nrm = vec2(-dir.y, dir.x);
+    float w = uWidth * (iInfo.z < 0.5 ? 1.3 : 1.0);
+    vec4 c = position.x < 0.5 ? ca : cb;
+    c.xy += (nrm * position.y * w + dir * (position.x * 2.0 - 1.0) * w * 0.5) / uRes * c.w;
+    gl_Position = c;
+    vS = position.x < 0.5 ? sa : sb;
+  }`;
+const LINE_FS = /* glsl */`
+  uniform float uT, uC, uMode, uGain, uBase, uGlow, uTail;
+  varying float vS; varying float vSide; varying vec4 vInfo;
+  ${PAL}
+  void main(){
+    float L = vInfo.y, kind = vInfo.z + vInfo.w * 3.0;
+    float head = uC * (uT - vInfo.x), d = head - vS, a;
+    if (uMode < 0.5) {                       // 録音：波が通った所から経路が描かれていく
+      float arrived = step(L, head);
+      a = step(0.0, d) * (uBase + (uGlow * exp(-d / uTail) + 0.9 * exp(-d * d * 1.5)) * (1.0 - 0.75 * arrived));
+    } else {                                 // 逆再生：これから通る経路は淡く、通った後ろに尾を引く
+      float ahead = step(d, 0.0) * step(vS, L + 0.01);
+      a = ahead * uBase + step(0.0, d) * step(0.0, head) * (uGlow * exp(-d / uTail) + 0.9 * exp(-d * d * 1.5) + uBase * 0.2);
+    }
+    gl_FragColor = vec4(palColor(kind), a * exp(-vSide * vSide * 3.2) * uGain);
+  }`;
+function makeLines(cap, mode) {
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0], 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  const data = new Float32Array(cap * 12), ib = new THREE.InstancedInterleavedBuffer(data, 12);
+  ib.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('iA', new THREE.InterleavedBufferAttribute(ib, 3, 0));
+  geo.setAttribute('iB', new THREE.InterleavedBufferAttribute(ib, 3, 3));
+  geo.setAttribute('iS', new THREE.InterleavedBufferAttribute(ib, 2, 6));
+  geo.setAttribute('iInfo', new THREE.InterleavedBufferAttribute(ib, 4, 8));
+  geo.instanceCount = 0;
+  const mat = new THREE.ShaderMaterial(Object.assign({
+    uniforms: { uRes: U.uRes, uPal: U.uPal, uWidth: { value: 1.3 }, uNear: { value: camera.near }, uT: { value: 0 }, uC: { value: K.C_VIS },
+      uMode: { value: mode }, uGain: { value: 1 }, uBase: { value: 0.1 }, uGlow: { value: 0.55 }, uTail: { value: 7 } },
+    vertexShader: LINE_VS, fragmentShader: LINE_FS }, ADD));
+  const obj = new THREE.Mesh(geo, mat); obj.frustumCulled = false; obj.renderOrder = 5; scene.add(obj);
+  return { obj, data, cap, u: mat.uniforms, n: 0,
+    seg(ax, ay, az, bx, by, bz, s0, s1, launch, L, order, flag) {
+      if (this.n >= cap) return;
+      const o = this.n++ * 12, D = data;
+      D[o] = ax; D[o + 1] = ay; D[o + 2] = az; D[o + 3] = bx; D[o + 4] = by; D[o + 5] = bz;
+      D[o + 6] = s0; D[o + 7] = s1; D[o + 8] = launch; D[o + 9] = L; D[o + 10] = order; D[o + 11] = flag;
+    },
+    commit() { geo.instanceCount = this.n; ib.needsUpdate = true; } };
+}
+const linesA = makeLines(1024, 0);    // 録音された経路（音源 → スピーカー）
+const linesB = makeLines(4096, 1);    // 逆再生レイ（スピーカー → 現在の壁で追跡）
+
+// ---- 粒子（波面・波束）
+const PT_VS = /* glsl */`
+  attribute vec2 aDyn; uniform float uSize, uScale, uMinPx; varying float vA; varying float vKind;
+  void main(){
+    vKind = aDyn.y; vA = 0.0; gl_PointSize = 1.0;
+    if (aDyn.x <= 0.002) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float ps = uSize * uScale / max(0.5, -mv.z);
+    vA = aDyn.x * min(1.0, ps * ps / (uMinPx * uMinPx));
+    gl_PointSize = clamp(ps, uMinPx, 128.0);
+  }`;
+const PT_FS = /* glsl */`
+  uniform float uGain; varying float vA; varying float vKind;
+  ${PAL}
+  void main(){
+    vec2 q = gl_PointCoord * 2.0 - 1.0; float r2 = dot(q, q);
+    if (r2 > 1.0) discard;
+    gl_FragColor = vec4(palColor(vKind), vA * exp(-r2 * 3.0) * (1.0 - r2) * uGain);
+  }`;
+function makePoints(cap, size, gain, order) {
+  const geo = new THREE.BufferGeometry(), pos = new Float32Array(cap * 3), dyn = new Float32Array(cap * 2);
+  const aPos = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage), aDyn = new THREE.BufferAttribute(dyn, 2).setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', aPos); geo.setAttribute('aDyn', aDyn);
+  const mat = new THREE.ShaderMaterial(Object.assign({
+    uniforms: { uPal: U.uPal, uScale: U.uScale, uSize: { value: size }, uGain: { value: gain }, uMinPx: { value: 1.6 } },
+    vertexShader: PT_VS, fragmentShader: PT_FS }, ADD));
+  const obj = new THREE.Points(geo, mat); obj.frustumCulled = false; obj.renderOrder = order; scene.add(obj);
+  return { obj, pos, dyn, cap, u: mat.uniforms,
+    commit(n) { geo.setDrawRange(0, n); aPos.needsUpdate = true; aDyn.needsUpdate = true; obj.visible = n > 0; } };
+}
+const ptsFront = makePoints(K.N_FRONT, 0.105, 0.85, 6);          // 全方位の球面波面と反射波面
+const ptsCap = makePoints(320 * K.N_CAP, 0.115, 0.7, 6);         // 逆再生の広い波面キャップ
+const ptsBundle = makePoints(320 * K.N_BUNDLE, 0.17, 1.0, 7);    // 計測に使う波束
+const ptsHalo = makePoints(N_SPK, 2.1, 0.8, 8);                  // スピーカーの発光
+
+// ---- 壁の反射点とさざ波
+const RIP_CAP = 4096;
+const ripGeo = new THREE.InstancedBufferGeometry();
+ripGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+ripGeo.setIndex([0, 1, 2, 0, 2, 3]);
+function makeRipples() {
+  const geo = ripGeo.clone(), data = new Float32Array(RIP_CAP * 10), ib = new THREE.InstancedInterleavedBuffer(data, 10);
+  ib.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('iPos', new THREE.InterleavedBufferAttribute(ib, 3, 0));
+  geo.setAttribute('iNrm', new THREE.InterleavedBufferAttribute(ib, 3, 3));
+  geo.setAttribute('iInfo', new THREE.InterleavedBufferAttribute(ib, 4, 6));
+  geo.instanceCount = 0;
+  const mat = new THREE.ShaderMaterial(Object.assign({
+    uniforms: { uPal: U.uPal, uT: { value: 0 }, uRad: { value: 1.7 }, uLife: { value: 0.95 }, uAll: { value: 0 }, uGain: { value: 1 } },
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */`
+      attribute vec3 iPos; attribute vec3 iNrm; attribute vec4 iInfo;
+      uniform float uT, uRad, uAll; varying vec2 vQ; varying float vAge; varying float vKind; varying float vFlag;
+      void main(){
+        vec3 n = normalize(iNrm);
+        vec3 t = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+        vec3 b = cross(n, t);
+        vAge = uT - iInfo.x; vKind = iInfo.y; vFlag = iInfo.z; vQ = position.xy;
+        gl_Position = projectionMatrix * viewMatrix * vec4(iPos - n * 0.03 + (t * position.x + b * position.y) * uRad, 1.0);
+        if (vAge < 0.0 && vFlag < 0.5 && uAll < 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uLife, uGain; varying vec2 vQ; varying float vAge; varying float vKind; varying float vFlag;
+      ${PAL}
+      void main(){
+        float r = length(vQ); if (r > 1.0) discard;
+        float a = exp(-r * r * 420.0) * (vAge >= 0.0 ? 1.0 : 0.5);
+        if (vAge >= 0.0 && vAge < uLife) { float f = vAge / uLife, e = (r - f) / 0.075; a += exp(-e * e) * (1.0 - f) * (1.0 - f) * 0.75; }
+        gl_FragColor = vec4(palColor(vKind), a * uGain);
+      }`,
+  }, ADD));
+  const obj = new THREE.Mesh(geo, mat); obj.frustumCulled = false; obj.renderOrder = 4; scene.add(obj);
+  return { obj, data, u: mat.uniforms, n: 0,
+    add(p, nrm, time, kind, flag) {
+      if (this.n >= RIP_CAP) return;
+      const o = this.n++ * 10, D = data;
+      D[o] = p[0]; D[o + 1] = p[1]; D[o + 2] = p[2]; D[o + 3] = nrm[0]; D[o + 4] = nrm[1]; D[o + 5] = nrm[2];
+      D[o + 6] = time; D[o + 7] = kind; D[o + 8] = flag; D[o + 9] = 0;
+    },
+    commit() { geo.instanceCount = this.n; ib.needsUpdate = true; } };
+}
+const ripA = makeRipples(), ripB = makeRipples();
+
+// ---- 音源・焦点
+const srcGroup = new THREE.Group(); scene.add(srcGroup);
+const srcCore = new THREE.Mesh(new THREE.SphereGeometry(0.17, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+const ringMat = new THREE.MeshBasicMaterial({ color: 0x5cc8ff, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false });
+const srcRing = new THREE.Mesh(new THREE.RingGeometry(K.R_FOCUS - 0.02, K.R_FOCUS + 0.02, 96), ringMat);
+const floorRing = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.4, 48), new THREE.MeshBasicMaterial({ color: 0x7f93b6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+floorRing.rotation.x = -Math.PI / 2;
+const dropGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+const dropLine = new THREE.Line(dropGeo, new THREE.LineBasicMaterial({ color: 0x7f93b6, transparent: true, opacity: 0.45 }));
+dropLine.frustumCulled = false;
+const flashMat = new THREE.ShaderMaterial(Object.assign({
+  uniforms: { uPal: U.uPal, uI: { value: 0 }, uSize: { value: 4 } }, depthTest: false,
+  vertexShader: `uniform float uSize; varying vec2 vQ;
+    void main(){ vQ = position.xy; vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0); mv.xy += position.xy * uSize; gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `uniform float uI, uPal; varying vec2 vQ;
+    void main(){
+      float r = length(vQ), core = exp(-r * r * 70.0), halo = exp(-r * 5.5) * 0.5;
+      float st = exp(-abs(vQ.y) * 80.0) * exp(-abs(vQ.x) * 3.4) + exp(-abs(vQ.x) * 80.0) * exp(-abs(vQ.y) * 3.4);
+      vec3 col = mix(mix(vec3(0.50, 0.80, 1.0), vec3(1.0, 0.80, 0.46), uPal), vec3(1.0), clamp(core * 1.4, 0.0, 1.0));
+      gl_FragColor = vec4(col, uI * (core * 1.7 + halo + st * 0.45) * smoothstep(1.0, 0.6, r));
+    }`,
+}, ADD));
+const flash = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), flashMat); flash.frustumCulled = false; flash.renderOrder = 9;
+srcGroup.add(srcCore, srcRing, flash); scene.add(floorRing, dropLine);
+
+// ---- つまみ
+const knobMat = new THREE.MeshBasicMaterial({ color: 0xffc24d });
+const knobWall = new THREE.Mesh(new THREE.SphereGeometry(0.27, 20, 14), knobMat);
+const knobTilt = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 14), knobMat);
+const knobRingMat = new THREE.MeshBasicMaterial({ color: 0xffc24d, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false });
+const knobRingW = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.51, 40), knobRingMat), knobRingT = new THREE.Mesh(new THREE.RingGeometry(0.39, 0.435, 40), knobRingMat);
+const handleGroup = new THREE.Group(); handleGroup.add(knobWall, knobTilt, knobRingW, knobRingT); scene.add(handleGroup);
+const handles = [
+  { id: 'src', pos: new THREE.Vector3(), radius: 0.95, tag: $('tagSrc') },
+  { id: 'wall', pos: new THREE.Vector3(), radius: 0.9, tag: $('tagWall') },
+  { id: 'tilt', pos: new THREE.Vector3(), radius: 0.8, tag: $('tagTilt') },
+];
+
+// ============================================================ 幾何 → 描画バッファ
+const vis = { wallKey: '', geom: null, rec: null, pb: null, frontEnd: new Float32Array(K.N_FRONT), hover: null, miniPb: null };
+const dummy = new THREE.Object3D(), zAxis = new THREE.Vector3(0, 0, 1), v3 = new THREE.Vector3(), col = new THREE.Color();
+
+function setWallVisual(wall) {
+  const key = wall.off.toFixed(4) + '|' + wall.tilt.toFixed(4);
+  if (vis.wallKey === key) return;
+  vis.wallKey = key;
+  const g = Core.makeGeom(wall); vis.geom = g;
+  const first = !wallGeo.index, idx = [];
+  for (let q = 0; q < 6; q++) {
+    const Q = g.quads[q], n = g.planes[q].n;
+    for (let c = 0; c < 4; c++) {
+      const p = Q[c], o = q * 4 + c;
+      wallPos[o * 3] = p[0]; wallPos[o * 3 + 1] = p[1]; wallPos[o * 3 + 2] = p[2]; wallId[o] = q;
+      let u, v;
+      if (q === 0) { u = p[2]; v = p[1]; }
+      else if (q === 1) { u = (p[0] - g.pivot[0]) * g.tangent[0] + p[2] * g.tangent[2]; v = p[1]; }
+      else if (q < 4) { u = p[0]; v = p[2]; }
+      else { u = p[0]; v = p[1]; }
+      wallUV[o * 2] = u; wallUV[o * 2 + 1] = v;
+    }
+    if (first) {   // 内側から見て表になる巻き順を選ぶ
+      const a = Q[0], b = Q[1], d = Q[3];
+      const cx = (b[1] - a[1]) * (d[2] - a[2]) - (b[2] - a[2]) * (d[1] - a[1]);
+      const cy = (b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2]);
+      const cz = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+      const o = q * 4, inward = cx * n[0] + cy * n[1] + cz * n[2] < 0;
+      if (inward) idx.push(o, o + 1, o + 2, o, o + 2, o + 3); else idx.push(o, o + 2, o + 1, o, o + 3, o + 2);
+    }
+  }
+  if (first) wallGeo.setIndex(idx);
+  wallGeo.attributes.position.needsUpdate = true; wallGeo.attributes.aUV.needsUpdate = true;
+  // 稜線：床 ABCD、天井 A'B'C'D'、柱。可動壁の4辺は琥珀色
+  const F = g.quads[2], T = g.quads[3];
+  const E = [[F[0], F[1], 0], [F[1], F[2], 1], [F[2], F[3], 0], [F[3], F[0], 0], [T[0], T[1], 0], [T[1], T[2], 1], [T[2], T[3], 0], [T[3], T[0], 0],
+    [F[0], T[0], 0], [F[1], T[1], 1], [F[2], T[2], 1], [F[3], T[3], 0]];
+  E.forEach(([a, b, mov], i) => {
+    edgePos.set(a, i * 6); edgePos.set(b, i * 6 + 3);
+    const c = mov ? [1.0, 0.70, 0.26] : [0.20, 0.28, 0.42];
+    edgeCol.set(c, i * 6); edgeCol.set(c, i * 6 + 3);
+  });
+  edgeGeo.attributes.position.needsUpdate = true; edgeGeo.attributes.color.needsUpdate = true;
+  // スピーカー（可動壁の3台は壁に追従）
+  g.speakers.forEach((s, i) => {
+    v3.set(s.inward[0], s.inward[1], s.inward[2]);
+    dummy.position.set(s.pos[0], s.pos[1], s.pos[2]); dummy.quaternion.setFromUnitVectors(zAxis, v3); dummy.updateMatrix();
+    spkBox.setMatrixAt(i, dummy.matrix);
+    dummy.position.addScaledVector(v3, 0.216); dummy.updateMatrix();
+    spkCone.setMatrixAt(i, dummy.matrix);
+    brPos.set(s.foot, i * 6); brPos.set(s.pos, i * 6 + 3);
+    ptsHalo.pos[i * 3] = s.pos[0] + s.inward[0] * 0.3; ptsHalo.pos[i * 3 + 1] = s.pos[1] + s.inward[1] * 0.3; ptsHalo.pos[i * 3 + 2] = s.pos[2] + s.inward[2] * 0.3;
+  });
+  spkBox.instanceMatrix.needsUpdate = true; spkCone.instanceMatrix.needsUpdate = true; brGeo.attributes.position.needsUpdate = true;
+  // つまみ
+  const n1 = g.planes[1].n;
+  handles[1].pos.set(g.pivot[0] - n1[0] * 0.12, g.pivot[1], g.pivot[2] - n1[2] * 0.12);
+  handles[2].pos.set(g.pivot[0] + g.tangent[0] * 6.6 - n1[0] * 0.12, g.pivot[1], g.tangent[2] * 6.6 - n1[2] * 0.12);
+  knobWall.position.copy(handles[1].pos); knobTilt.position.copy(handles[2].pos);
+  knobRingW.position.copy(handles[1].pos); knobRingT.position.copy(handles[2].pos);
+}
+function setSourceVisual(s) {
+  srcGroup.position.set(s[0], s[1], s[2]); handles[0].pos.set(s[0], s[1], s[2]);
+  floorRing.position.set(s[0], 0.02, s[2]);
+  const a = dropGeo.attributes.position.array; a[0] = s[0]; a[1] = s[1]; a[2] = s[2]; a[3] = s[0]; a[4] = 0.02; a[5] = s[2];
+  dropGeo.attributes.position.needsUpdate = true;
+}
+function fillPathLines(paths, planes) {
+  linesA.n = 0; ripA.n = 0;
+  for (let k = 0; k < paths.length; k++) {
+    const p = paths[k]; let s = 0;
+    for (let q = 0; q + 1 < p.pts.length; q++) {
+      const a = p.pts[q], b = p.pts[q + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      linesA.seg(a[0], a[1], a[2], b[0], b[1], b[2], s, s + l, 0, p.L, p.order, 0);
+      s += l;
+      if (q + 2 < p.pts.length) ripA.add(b, planes[p.walls[q]].n, s / K.C_VIS, p.order, 0);
+    }
+  }
+  linesA.commit(); ripA.commit();
+}
+function fillRecVisual(rec) {
+  fillPathLines(rec.paths, rec.geom.planes);
+  const F = rec.front;
+  for (let i = 0; i < F.n; i++) vis.frontEnd[i] = F.s[F.off[i + 1] - 1];
+}
+function fillPbVisual(pb) {
+  const C = pb.central, rec = pb.rec, P = pb.geom.planes;
+  linesB.n = 0; ripB.n = 0;
+  for (let k = 0; k < C.n; k++) {
+    const a = C.off[k], b = C.off[k + 1] - 1, miss = pb.miss[k], ord = rec.order[k];
+    for (let j = a; j < b; j++) {
+      linesB.seg(C.x[j], C.y[j], C.z[j], C.x[j + 1], C.y[j + 1], C.z[j + 1], C.s[j], C.s[j + 1], pb.delta[k], rec.L[k], ord, miss);
+      if (j > a && C.w[j] >= 0) ripB.add([C.x[j], C.y[j], C.z[j]], P[C.w[j]].n, pb.delta[k] + C.s[j] / K.C_VIS, miss ? 3 : ord, C.s[j] <= rec.L[k] ? 1 : 0);
+    }
+  }
+  linesB.commit(); ripB.commit();
+}
+
+// ============================================================ 毎フレームの粒子
+const tmp = [0, 0, 0], BOUNCE_A = [1, 0.8, 0.64, 0.52, 0.43, 0.36, 0.3, 0.26, 0.22, 0.19, 0.17, 0.15];
+function fillForward(rec, t, mul) {
+  const s = K.C_VIS * t;
+  {
+    const RS = rec.front, P = ptsFront.pos, D = ptsFront.dyn, end = vis.frontEnd, n = RS.n;
+    for (let i = 0; i < n; i++) {
+      let a = 0, nb = 0;
+      if (s < end[i]) {
+        nb = Core.rayPos(RS, i, s, tmp); P[3 * i] = tmp[0]; P[3 * i + 1] = tmp[1]; P[3 * i + 2] = tmp[2];
+        a = 0.6 * BOUNCE_A[nb] * Math.min(1, (end[i] - s) / 3) * mul;
+      }
+      D[2 * i] = a; D[2 * i + 1] = nb > 2 ? 2 : nb;
+    }
+    ptsFront.commit(n);
+  }
+  {
+    const RS = rec.fwd, P = ptsBundle.pos, D = ptsBundle.dyn, n = Math.min(RS.n, ptsBundle.cap), NB = K.N_BUNDLE;
+    for (let i = 0; i < n; i++) {
+      const k = (i / NB) | 0, nb = Core.rayPos(RS, i, s, tmp);
+      P[3 * i] = tmp[0]; P[3 * i + 1] = tmp[1]; P[3 * i + 2] = tmp[2];
+      D[2 * i] = (s <= rec.L[k] ? 1 : 0.34 * BOUNCE_A[Math.min(11, Math.max(0, nb - rec.order[k]))]) * mul;   // 録音後も波は消えない（残響として淡く残す）
+      D[2 * i + 1] = rec.order[k];
+    }
+    ptsBundle.commit(n);
+  }
+  ptsCap.commit(0);
+}
+function fillReverse(pb, tp, mul) {
+  const rec = pb.rec, C = K.C_VIS;
+  const one = (RS, pts, per, alpha) => {
+    const P = pts.pos, D = pts.dyn, n = Math.min(RS.n, pts.cap);
+    for (let i = 0; i < n; i++) {
+      const k = (i / per) | 0, s = C * (tp - pb.delta[k]);
+      let a = 0;
+      if (s > 0) {
+        Core.rayPos(RS, i, s, tmp); P[3 * i] = tmp[0]; P[3 * i + 1] = tmp[1]; P[3 * i + 2] = tmp[2];
+        const past = s - rec.L[k];
+        a = alpha * Math.min(1, s / 0.8) * (past > 0 ? Math.exp(-past / 8) : 1) * mul;
+      }
+      D[2 * i] = a; D[2 * i + 1] = pb.miss[k] ? 3 : rec.order[k];
+    }
+    pts.commit(n);
+  };
+  one(pb.bundles, ptsBundle, K.N_BUNDLE, 1.0);
+  one(pb.caps, ptsCap, K.N_CAP, 0.5);
+  ptsFront.commit(0);
+}
+const spkLevel = new Float32Array(N_SPK);
+function speakerLevels(rec, times, t) {
+  spkLevel.fill(0);
+  for (let k = 0; k < rec.n; k++) {
+    const dt = t - times[k];
+    if (dt >= 0 && dt < 1.2) spkLevel[rec.spk[k]] += (0.35 + 0.65 * Math.sqrt(rec.amp[k])) * Math.exp(-dt / 0.2);
+  }
+}
+function applySpeakerGlow(pal) {
+  for (let i = 0; i < N_SPK; i++) {
+    const l = Math.min(1.6, spkLevel[i]), g = 0.24 + 0.76 * Math.min(1, l);
+    col.setRGB((0.36 + 0.64 * pal) * g, (0.78 - 0.04 * pal) * g, (1.0 - 0.7 * pal) * g, THREE.SRGBColorSpace);
+    spkCone.setColorAt(i, col);
+    ptsHalo.dyn[2 * i] = 0.06 + 0.75 * l; ptsHalo.dyn[2 * i + 1] = 1;
+  }
+  spkCone.instanceColor.needsUpdate = true; ptsHalo.commit(N_SPK);
+}
+
+// ============================================================ 状態 → 画面
+const app = { mode: 'title', playing: true, t: 0, camAuto: true, showUI: false, showTitle: true, drag: null, inter: null, lastLoc: null, lastState: null, prevRec: null };
+const REC_GLOW = { base: 0.13, glow: 0.55, tail: 7 }, PLAY_GLOW = { base: 0.06, glow: 0.62, tail: 9 };
+
+function applyLoc(loc) {
+  const rec = loc.rec, pb = loc.pb, ph = loc.phase, T = K.T_REC;
+  setWallVisual(loc.wallShown); setSourceVisual(loc.src);
+  if (vis.rec !== rec) { fillRecVisual(rec); vis.rec = rec; }
+  if (vis.pb !== pb) { fillPbVisual(pb); vis.pb = pb; }
+  let pal = 0, flashI = 0, flashSize = 4;
+  const forward = ph === 'record' || ph === 'turn' || ph === 'move';
+  linesA.obj.visible = ripA.obj.visible = forward; linesB.obj.visible = ripB.obj.visible = !forward;
+  ripA.u.uAll.value = 0; ripA.u.uGain.value = 1;
+  if (ph === 'record') {
+    const t = loc.tPhase;
+    linesA.u.uT.value = t; linesA.u.uGain.value = 1; linesA.u.uBase.value = REC_GLOW.base; linesA.u.uGlow.value = REC_GLOW.glow; linesA.u.uTail.value = REC_GLOW.tail;
+    ripA.u.uT.value = t;
+    fillForward(rec, t, 1);
+    speakerLevels(rec, rec.tau, t);
+    flashI = 1.5 * Math.exp(-t / 0.3); flashSize = 3.2 + 3 * Math.exp(-t / 0.3);
+  } else if (ph === 'turn') {
+    const x = loc.tPhase / K.T_TURN, bump = Math.sin(Math.PI * x);
+    linesA.u.uT.value = 1e3; linesA.u.uBase.value = REC_GLOW.base; linesA.u.uGain.value = 1 + 2.2 * bump; ripA.u.uT.value = 1e3;
+    fillForward(rec, T, Math.max(0, 1 - 2.4 * x));           // 残響は消えていく（空気を逆回しにするのではない）
+    pal = Core.smooth((x - 0.25) / 0.6);
+    spkLevel.fill(0.55 * bump);
+  } else if (ph === 'move') {
+    linesA.u.uT.value = 1e3; linesA.u.uBase.value = REC_GLOW.base; linesA.u.uGain.value = 0.75; ripA.u.uT.value = 1e3; ripA.u.uGain.value = 0.7;
+    ptsFront.commit(0); ptsBundle.commit(0); ptsCap.commit(0); spkLevel.fill(0);
+    pal = 0.25 * Core.smooth(loc.tPhase / loc.phaseDur);
+  } else {
+    const tp = ph === 'playback' ? loc.tPhase : T + loc.tPhase;
+    linesB.u.uT.value = tp; linesB.u.uGain.value = 1; linesB.u.uBase.value = PLAY_GLOW.base; linesB.u.uGlow.value = PLAY_GLOW.glow; linesB.u.uTail.value = PLAY_GLOW.tail;
+    ripB.u.uT.value = tp;
+    fillReverse(pb, tp, 1);
+    speakerLevels(rec, pb.delta, tp);
+    pal = 1;
+    const dtf = tp - T, strength = pb.psf.coherence * pb.psf.coherence;   // 外れた分だけ閃光は弱くなる
+    flashI = (dtf < 0 ? Math.exp(dtf / 0.16) : Math.exp(-dtf / 0.5)) * 2.4 * strength;
+    flashSize = 3.5 + 6.5 * (dtf < 0 ? Math.exp(dtf / 0.2) : Math.exp(-dtf / 0.7)) * strength;
+  }
+  U.uPal.value = pal;
+  applySpeakerGlow(pal);
+  flashMat.uniforms.uI.value = flashI; flashMat.uniforms.uSize.value = flashSize;
+  ringMat.color.setRGB(0.36 + 0.64 * pal, 0.78 - 0.02 * pal, 1.0 - 0.7 * pal, THREE.SRGBColorSpace);
+  const st = Core.stateFromLoc(loc);
+  app.lastLoc = loc; app.lastState = st;
+  if (app.showUI) updateHud(loc, st);
+  return st;
+}
+// ドラッグ中：波は出さず、いまの壁・音源での反射経路だけをリアルタイムに引き直す
+function applyPreview() {
+  const d = app.drag, g = Core.makeGeom(d.cfg.wall);
+  setWallVisual(d.cfg.wall); setSourceVisual(d.cfg.src);
+  if (d.dirty) {
+    d.paths = Core.ismPaths(d.cfg.src, g); d.stats = Core.pathStats(d.paths);
+    d.spec = 0; for (const p of d.paths) d.spec = Math.max(d.spec, Core.specularErrDeg(p, g.planes));
+    d.staleStats = (!d.srcMoved && !Core.sameWall(d.cfg.wall, d.baseRec.wall)) ? Core.playbackStats(d.baseRec, d.cfg.wall) : null;
+    fillPathLines(d.paths, g.planes); vis.rec = null; d.dirty = false;
+  }
+  linesA.obj.visible = ripA.obj.visible = true; linesB.obj.visible = ripB.obj.visible = false;
+  linesA.u.uT.value = 1e3; linesA.u.uBase.value = REC_GLOW.base; linesA.u.uGain.value = 2.0; ripA.u.uT.value = 1e3; ripA.u.uAll.value = 1; ripA.u.uGain.value = 1.3;
+  ptsFront.commit(0); ptsBundle.commit(0); ptsCap.commit(0);
+  U.uPal.value = 0; spkLevel.fill(0); applySpeakerGlow(0);
+  flashMat.uniforms.uI.value = 0.35; flashMat.uniforms.uSize.value = 3;
+  ringMat.color.setRGB(0.36, 0.78, 1.0, THREE.SRGBColorSpace);
+  if (app.showUI) updateHudPreview(d);
+}
+
+// ============================================================ カメラ
+const controls = { enabled: true };   // OrbitControls はポインタ処理の登録後に作る（下）
+function camDist() { return 44 * Math.max(1, 1.62 / camera.aspect); }
+function camPose(t, out) {            // ダンピングなしの時刻決定論軌道
+  const az = (-25 + 11 * Math.sin(t * 2 * Math.PI / 64)) * DEG, el = (20 + 3.5 * Math.sin(t * 2 * Math.PI / 47 + 0.8)) * DEG, d = camDist();
+  return out.set(CAM_TARGET.x + d * Math.sin(az) * Math.cos(el), CAM_TARGET.y + d * Math.sin(el), CAM_TARGET.z + d * Math.cos(az) * Math.cos(el));
+}
+function killOrbitInertia() {         // ダンピングの残り回転を捨てる（カメラは今の位置のまま）
+  const p = camera.position.clone(), q = camera.quaternion.clone(), tg = orbit.target.clone(), d = orbit.enableDamping;
+  orbit.enableDamping = false; orbit.update(); orbit.enableDamping = d;
+  camera.position.copy(p); camera.quaternion.copy(q); orbit.target.copy(tg); camera.updateMatrixWorld();
+}
+function setCameraAuto(t) { camPose(t, camera.position); camera.lookAt(CAM_TARGET); orbit.target.copy(CAM_TARGET); camera.updateMatrixWorld(); }
+function setCameraExplicit(c) {
+  const az = (c.azimuthDeg ?? -25) * DEG, el = (c.elevationDeg ?? 20) * DEG, d = c.distance ?? camDist();
+  const tg = Array.isArray(c.target) ? v3.set(c.target[0], c.target[1], c.target[2]) : v3.copy(CAM_TARGET);
+  camera.position.set(tg.x + d * Math.sin(az) * Math.cos(el), tg.y + d * Math.sin(el), tg.z + d * Math.cos(az) * Math.cos(el));
+  camera.lookAt(tg); orbit.target.copy(tg); camera.updateMatrixWorld();
+}
+function billboards() {
+  srcRing.quaternion.copy(camera.quaternion); flash.quaternion.copy(camera.quaternion);
+  knobRingW.quaternion.copy(camera.quaternion); knobRingT.quaternion.copy(camera.quaternion);
+  const k = vis.hover || (app.drag && app.drag.id);
+  knobWall.scale.setScalar(k === 'wall' ? 1.3 : 1); knobTilt.scale.setScalar(k === 'tilt' ? 1.3 : 1); srcCore.scale.setScalar(k === 'src' ? 1.5 : 1);
+  wallMat.uniforms.uHot.value = (k === 'wall' || k === 'tilt') ? 1 : 0;
+}
+const proj = new THREE.Vector3();
+function screenOf(p, rect) {
+  proj.copy(p).project(camera);
+  return { x: (proj.x * 0.5 + 0.5) * rect.width, y: (-proj.y * 0.5 + 0.5) * rect.height, ok: proj.z > -1 && proj.z < 1 };
+}
+function updateTags() {
+  if (!app.showUI) return;
+  const rect = canvas.getBoundingClientRect();
+  for (const h of handles) {
+    const s = screenOf(h.pos, rect);
+    h.tag.style.display = s.ok ? '' : 'none';
+    h.tag.style.transform = `translate(${Math.round(s.x + 14)}px, ${Math.round(s.y - 26)}px)`;
+  }
+}
+
+// ============================================================ HUD
+const cache = new Map();
+function setText(id, s) { if (cache.get(id) !== s) { cache.set(id, s); $(id).textContent = s; } }
+function setHTML(id, s) { if (cache.get(id) !== s) { cache.set(id, s); $(id).innerHTML = s; } }
+function setW(id, f) { const s = (100 * clamp(f, 0, 1)).toFixed(1) + '%'; if (cache.get(id) !== s) { cache.set(id, s); $(id).style.width = s; } }
+function setCls(id, cls, on) { const k = id + '.' + cls; if (cache.get(k) !== on) { cache.set(k, on); $(id).classList.toggle(cls, on); } }
+const chips = [...document.querySelectorAll('#chips .chip')];
+function setChip(ph) {
+  if (cache.get('chip') === ph) return;
+  cache.set('chip', ph); chips.forEach((c) => c.classList.toggle('on', c.dataset.ph === ph));
+  $('chips').classList.toggle('extra', ph === 'preview' || ph === 'move');
+}
+const fmtPct = (v) => (v < 0.0005 ? '0.000 %' : v < 10 ? v.toFixed(2) + ' %' : v.toFixed(1) + ' %');
+const fmtM = (v) => (v < 0.0005 ? '0.000 m' : v.toFixed(v < 1 ? 3 : 2) + ' m');
+const fmtX = (v) => '×' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+setText('mSpeed', `${K.C_REAL} m/s → ${K.C_VIS} m/s（×${K.SLOW.toFixed(1)} スロー）`);
+
+function cycleText(loc) {
+  const n = `<b>サイクル ${loc.cycle + 1}</b>　`;
+  const badge = loc.pb.stale ? ' <span class="badge">旧録音</span>' : '';
+  if (loc.branch === 'story') {
+    const m = loc.cycle % 3;
+    if (m === 0) return n + (loc.story === 0 ? '基準：録音 → 反転 → 逆再生 → 集束' : '音源を移して録音し直す（焦点の中心が動くのはこのときだけ）');
+    if (m === 1) return n + '壁を動かし、古い録音のまま逆再生 → 集束が崩れる' + badge;
+    return n + '新しい壁で再録音 → 同じ r₀ に結び直す';
+  }
+  if (loc.branch === 'interactive') return n + (loc.pb.stale ? '対話：古い録音のまま逆再生（崩れ）' + badge : '対話：いまの壁と音源で録音 → 逆再生');
+  return n + '固定条件ブランチ' + (loc.pb.stale ? '（未再録音）' + badge : '');
+}
+function updateHud(loc, st) {
+  setChip(loc.phase);
+  setHTML('cycleLine', cycleText(loc));
+  setText('mCounts', `${st.speakerCount} 台 ／ ${st.pathCount} 本`);
+  setText('mOrders', `直接 ${st.pathsByOrder[0]}・1次 ${st.pathsByOrder[1]}・2次 ${st.pathsByOrder[2]}｜粒子 ${(st.particleCount + K.N_FRONT + st.pathCount * K.N_CAP).toLocaleString('en-US')}`);
+  setText('mTime', loc.phase === 'move' ? '—（波は出ていない）' : `${st.waveClock.toFixed(2)} s ＝ ${st.realMs.toFixed(1)} ms`);
+  setText('mRec', fmtPct(st.recSpreadPct)); setW('bRec', st.recSpreadPct / 50);
+  const live = loc.phase === 'playback' || loc.phase === 'focus';
+  setText('lArr', st.stale ? '集束時（旧録音のまま）' : live ? '集束時（圧縮後）' : '集束時（この後の逆再生）');
+  setText('mArr', fmtPct(st.arrSpreadPct)); setW('bArr', st.arrSpreadPct / 50);
+  setCls('mArr', 'bad', st.arrSpreadPct > 1); setCls('bArr', 'bad-bg', st.arrSpreadPct > 1);
+  setText('mMiss', fmtM(st.meanMissDist)); setCls('mMiss', 'bad', st.meanMissDist > K.MISS_TOL);
+  setText('mSpec', st.specularMaxErrDeg < 1e-6 ? `${st.specularMaxErrDeg.toExponential(1)}°` : `${st.specularMaxErrDeg.toFixed(4)}°`);
+  setText('mCap', (100 * st.captureFraction).toFixed(1) + ' %'); setW('bCap', st.captureFraction);
+  const hold = loc.phase === 'focus';          // 集束の瞬間は ±0.09 s しか続かないので、余韻の間はその瞬間の値を保持して見せる（捕捉率はライブのまま）
+  setText('mConH', hold ? fmtX(st.concentrationVsHallAtFocus) + '（t_focus）' : fmtX(st.concentrationVsHall));
+  setText('mConC', hold ? fmtX(st.concentrationVsCloudAtFocus) + '（t_focus）' : fmtX(st.concentrationVsCloud));
+  setText('mCapF', `${(100 * st.captureAtFocus).toFixed(1)} %（経路 ${(100 * st.pathCaptureAtFocus).toFixed(0)} %）`); setCls('mCapF', 'bad', st.captureAtFocus < 0.8);
+  setText('irMode', { record: '▶ 録音中（到達を記録）', turn: '⇄ 時間反転', playback: '◀ 逆再生（LIFO 順）', focus: '● 集束', move: '壁を移動中（録音は古いまま）' }[loc.phase]);
+  drawIR(loc);
+  if (vis.miniPb !== loc.pb) { vis.miniPb = loc.pb; drawMini(loc.pb); }
+  updateScrub(loc, st);
+  syncSliders(loc.src, loc.wallShown);
+  $('bStale').disabled = !canCompare(loc);
+}
+function updateHudPreview(d) {
+  setChip('preview');
+  setHTML('cycleLine', '<b>プレビュー</b>　反射経路をリアルタイム更新中。離すと' + (d.staleStats && $('cStale').checked ? '「旧録音で逆再生 → 再録音」' : '再録音') + 'が始まる');
+  const s = d.stats;
+  setText('mCounts', `${N_SPK} 台 ／ ${s.n} 本`);
+  setText('mOrders', `直接 ${s.byOrder[0]}・1次 ${s.byOrder[1]}・2次 ${s.byOrder[2]}`);
+  setText('mTime', '—（波は出ていない）');
+  setText('mRec', fmtPct(s.recSpreadPct)); setW('bRec', s.recSpreadPct / 50);
+  if (d.staleStats) {
+    setText('lArr', 'この壁で旧録音を流すと'); setText('mArr', fmtPct(d.staleStats.arrSpreadPct)); setW('bArr', d.staleStats.arrSpreadPct / 50);
+    setCls('mArr', 'bad', d.staleStats.arrSpreadPct > 1); setCls('bArr', 'bad-bg', d.staleStats.arrSpreadPct > 1);
+    setText('mMiss', fmtM(d.staleStats.meanMissDist)); setCls('mMiss', 'bad', d.staleStats.meanMissDist > K.MISS_TOL);
+  } else {
+    setText('lArr', '集束時（再録音後の予定）'); setText('mArr', '—'); setW('bArr', 0); setCls('mArr', 'bad', false); setText('mMiss', '—'); setCls('mMiss', 'bad', false);
+  }
+  setText('mSpec', `${d.spec.toExponential(1)}°`);
+  setText('mCap', '—'); setW('bCap', 0); setText('mConH', '—'); setText('mConC', '—'); setText('mCapF', '—'); setCls('mCapF', 'bad', false);
+  setText('irMode', 'ドラッグ中');
+  setHTML('scrubText', '<b>ドラッグ中</b>：壁・音源を固定してから録音する');
+  syncSliders(d.cfg.src, d.cfg.wall);
+}
+
+// ---- インパルス応答 12ch と再生ヘッド
+const irCv = $('ir'), irCtx = irCv.getContext('2d'), dirCv = $('cDir'), psfCv = $('cPsf');
+const REC_COL = ['#e6f5ff', '#5cc8ff', '#7480ff'], PLAY_COL = ['#fff5dc', '#ffc24d', '#ff8a3c'], MISS_COL = '#ff4d8d';
+let rem = 14, dpr = 1;
+function sizeCanvas(cv) { const w = Math.max(2, Math.round(cv.clientWidth * dpr)), h = Math.max(2, Math.round(cv.clientHeight * dpr)); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } }
+function drawIR(loc) {
+  const c = irCtx, W = irCv.width, H = irCv.height, r = rem * dpr, rec = loc.rec, pb = loc.pb, T = K.T_REC, nS = N_SPK;
+  c.clearRect(0, 0, W, H);
+  const x0 = 2.0 * r, x1 = W - 0.3 * r, top = 0.55 * r, hRows = H * 0.7, rowH = (hRows - top) / nS, ph = loc.phase;
+  const tp = ph === 'playback' ? loc.tPhase : ph === 'focus' ? T + loc.tPhase : -1;
+  const tr = ph === 'record' ? loc.tPhase : T, reverse = tp >= 0, cols = reverse ? PLAY_COL : REC_COL;
+  c.font = `${0.6 * r}px sans-serif`; c.textBaseline = 'middle'; c.textAlign = 'left';
+  for (let m = 0; m < nS; m++) {
+    c.fillStyle = 'rgba(140,170,220,0.15)'; c.fillRect(x0, top + rowH * (m + 1) - dpr, x1 - x0, dpr);
+    c.fillStyle = '#7d8aa0'; c.fillText('S' + (m + 1), 0.15 * r, top + rowH * (m + 0.5));
+  }
+  const tw = Math.max(1, 1.4 * dpr);
+  for (let k = 0; k < rec.n; k++) {
+    let a;
+    if (reverse) { const since = tp - pb.delta[k]; a = since < 0 ? 0.95 : Math.max(0.2, 1.7 * Math.exp(-since / 0.2)); }
+    else { const since = tr - rec.tau[k]; if (since < 0) continue; a = Math.max(0.78, 1.7 * Math.exp(-since / 0.2)); }
+    const x = x0 + rec.tau[k] / T * (x1 - x0), hh = rowH * (0.26 + 0.7 * Math.min(1, Math.sqrt(rec.amp[k]) * 1.2));
+    c.globalAlpha = Math.min(1, a); c.fillStyle = reverse && pb.miss[k] ? MISS_COL : cols[rec.order[k]];
+    c.fillRect(x - tw / 2, top + rowH * (rec.spk[k] + 1) - dpr - hh, tw, hh);
+  }
+  c.globalAlpha = 1;
+  if (ph !== 'move') {                        // 再生ヘッド：録音は右へ、逆再生は左へ
+    const x = x0 + clamp((reverse ? T - tp : tr) / T, 0, 1) * (x1 - x0), s = reverse ? -1 : 1;
+    c.fillStyle = reverse ? '#ffc24d' : '#5cc8ff';
+    c.fillRect(x - dpr, top - 0.1 * r, 2 * dpr, hRows - top + 0.2 * r);
+    c.beginPath(); c.moveTo(x + s * 0.5 * r, top - 0.3 * r); c.lineTo(x, top - 0.6 * r); c.lineTo(x, top); c.closePath(); c.fill();
+  }
+  c.fillStyle = '#7d8aa0'; c.textAlign = 'left'; c.fillText('0', x0, hRows + 0.55 * r);
+  c.textAlign = 'right'; c.fillText(`T_rec = ${(T * 1000 / K.SLOW).toFixed(0)} ms`, x1, hRows + 0.55 * r);
+  c.textAlign = 'center'; c.fillText(reverse ? '← 逆再生（録音を後ろから）' : '録音時刻 τ →', (x0 + x1) / 2, hRows + 0.55 * r);
+  // 焦点 r0 への到達時刻ヒストグラム（t_focus ± 0.4 s）
+  const y1 = H - 0.9 * r, y0 = hRows + 1.35 * r, hb = y1 - y0, NB = 65, half = 0.4, bw = (x1 - x0) / NB;
+  const ok = new Uint16Array(NB), ng = new Uint16Array(NB);
+  if (reverse) {
+    for (let k = 0; k < rec.n; k++) {
+      if (tp < pb.tStar[k]) continue;
+      const b = clamp(Math.floor((pb.tStar[k] - T + half) / (2 * half) * NB), 0, NB - 1);
+      if (pb.miss[k]) ng[b]++; else ok[b]++;
+    }
+  }
+  c.fillStyle = 'rgba(140,170,220,0.3)'; c.fillRect(x0, y1, x1 - x0, dpr);
+  c.fillStyle = 'rgba(140,170,220,0.35)'; c.fillRect(x0 + (x1 - x0) / 2 - dpr / 2, y0, dpr, hb);
+  for (let b = 0; b < NB; b++) {
+    const h1 = hb * Math.sqrt(ok[b] / rec.n), h2 = hb * Math.sqrt((ok[b] + ng[b]) / rec.n);
+    if (h2 > 0) { c.fillStyle = MISS_COL; c.fillRect(x0 + b * bw, y1 - h2, Math.max(1, bw - dpr), h2 - h1); }
+    if (h1 > 0) { c.fillStyle = '#ffc24d'; c.fillRect(x0 + b * bw, y1 - h1, Math.max(1, bw - dpr), h1); }
+  }
+  c.fillStyle = '#7d8aa0'; c.textAlign = 'left'; c.fillText('r₀', 0.15 * r, (y0 + y1) / 2);
+  c.textAlign = 'center'; c.fillText(`焦点 r₀ への到達（t_focus ± ${(half * 1000 / K.SLOW).toFixed(0)} ms）`, (x0 + x1) / 2, H - 0.35 * r);
+}
+function drawMini(pb) {
+  sizeCanvas(dirCv); sizeCanvas(psfCv);
+  const rec = pb.rec;
+  { // 到来方向：天頂を中心にした等積図（内側の円が水平線）
+    const c = dirCv.getContext('2d'), W = dirCv.width, R = W * 0.46, cx = W / 2, cy = W / 2;
+    c.clearRect(0, 0, W, W); c.strokeStyle = 'rgba(140,170,220,0.4)'; c.lineWidth = dpr;
+    c.beginPath(); c.arc(cx, cy, R, 0, 7); c.stroke(); c.beginPath(); c.arc(cx, cy, R * Math.SQRT1_2, 0, 7); c.stroke();
+    for (let k = 0; k < rec.n; k++) {
+      const dx = -pb.adir[3 * k], dy = -pb.adir[3 * k + 1], dz = -pb.adir[3 * k + 2];
+      const rr = Math.sin(Math.acos(clamp(dy, -1, 1)) / 2) * R, ph = Math.atan2(dz, dx);
+      c.fillStyle = pb.miss[k] ? MISS_COL : PLAY_COL[rec.order[k]]; c.globalAlpha = 0.9;
+      c.beginPath(); c.arc(cx + rr * Math.cos(ph), cy + rr * Math.sin(ph), Math.max(1.2, (1.9 - 0.35 * rec.order[k]) * dpr), 0, 7); c.fill();
+    }
+    c.globalAlpha = 1;
+  }
+  { // 焦点スポット：波動重畳の水平断面
+    const N = 40, sl = Core.psfSlice(pb, N, 3), c = psfCv.getContext('2d'), W = psfCv.width;
+    const off = drawMini.off || (drawMini.off = Object.assign(document.createElement('canvas'), { width: N, height: N }));
+    const oc = off.getContext('2d'), img = oc.createImageData(N, N);
+    for (let i = 0; i < N * N; i++) {
+      const v = Math.pow(clamp(sl.data[i], 0, 1), 0.7);
+      img.data[4 * i] = 255 * Math.min(1, v * 2.4); img.data[4 * i + 1] = 255 * Math.min(1, v * 1.5); img.data[4 * i + 2] = 255 * v * v; img.data[4 * i + 3] = 255;
+    }
+    oc.putImageData(img, 0, 0);
+    c.imageSmoothingEnabled = true; c.clearRect(0, 0, W, W); c.drawImage(off, 0, 0, W, W);
+    c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = dpr; c.setLineDash([3 * dpr, 3 * dpr]);
+    c.beginPath(); c.arc(W / 2, W / 2, W / 2 * K.R_FOCUS / 3, 0, 7); c.stroke(); c.setLineDash([]);
+  }
+  const p = pb.psf;
+  $('psfTxt').innerHTML = `波動重畳 σ = 0.25 m<br>r₀ の同相度 <b class="${p.coherence < 0.95 ? 'bad' : ''}">${(100 * p.coherence).toFixed(1)} %</b><br>ピーク／背景 <b>${fmtX(p.peakToBackground)}</b><br>外れた経路 <b class="${pb.missCount ? 'bad' : ''}">${pb.missCount} / ${rec.n}</b>`;
+}
+
+// ---- タイムライン
+const SEGS = [['record', 5], ['turn', 0.6], ['playback', 5], ['focus', 1.4], ['move', 1.6], ['stale', 5], ['focus', 1.4], ['record', 5], ['turn', 0.6], ['playback', 5], ['focus', 1.4]];
+const scrubBar = $('scrubBar'), segEls = [];
+{ let acc = 0; for (const [cls, dur] of SEGS) { const s = document.createElement('s'); s.className = cls; s.style.flex = `${dur} 1 0`; scrubBar.appendChild(s); segEls.push({ el: s, t0: acc, t1: acc + dur }); acc += dur; } }
+const scrubHead = Object.assign(document.createElement('div'), { id: 'scrubHead' }); scrubBar.appendChild(scrubHead);
+function updateScrub(loc, st) {
+  const story = loc.branch === 'story';
+  setCls('scrub', 'locked', !story);
+  const where = story ? `物語 ${loc.story + 1}・サイクル ${loc.cycle + 1}` : loc.branch === 'interactive' ? '対話ブランチ（リセットで物語へ戻る）' : '固定条件ブランチ';
+  setHTML('scrubText', `<b>t = ${loc.t.toFixed(2)} s</b>　${where}　｜　${K.PHASE_JA[loc.phase]} ${loc.tPhase.toFixed(2)} / ${loc.phaseDur.toFixed(1)} s`);
+  scrubHead.style.display = story ? '' : 'none';
+  if (!story) return;
+  const u = loc.t - loc.story * K.STORY, seg = segEls.find((s) => u < s.t1 - 1e-9) || segEls[segEls.length - 1];
+  const x = seg.el.offsetLeft + seg.el.offsetWidth * clamp((u - seg.t0) / (seg.t1 - seg.t0), 0, 1);
+  const k = x.toFixed(1); if (cache.get('head') !== k) { cache.set('head', k); scrubHead.style.left = k + 'px'; scrubBar.setAttribute('aria-valuenow', u.toFixed(1)); }
+}
+function scrubSeek(e) {
+  if (app.mode !== 'auto') return;
+  const r = scrubBar.getBoundingClientRect(), x = e.clientX - r.left;
+  let seg = segEls[segEls.length - 1];
+  for (const s of segEls) if (x < s.el.offsetLeft + s.el.offsetWidth) { seg = s; break; }
+  const f = clamp((x - seg.el.offsetLeft) / Math.max(1, seg.el.offsetWidth), 0, 0.999);
+  app.t = Math.floor((app.t + 1e-9) / K.STORY) * K.STORY + seg.t0 + f * (seg.t1 - seg.t0);
+}
+scrubBar.addEventListener('pointerdown', (e) => { scrubBar.setPointerCapture(e.pointerId); scrubSeek(e); });
+scrubBar.addEventListener('pointermove', (e) => { if (e.buttons) scrubSeek(e); });
+scrubBar.addEventListener('keydown', (e) => {
+  if (app.mode !== 'auto' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  app.t = Math.max(0, app.t + (e.key === 'ArrowLeft' ? -0.5 : 0.5)); e.preventDefault();
+});
+
+// ============================================================ 対話ブランチ
+function startInteractive(cfg, staleRec) {
+  const rec = Core.getRec(cfg.src, cfg.wall);
+  app.inter = { cfg, t: 0, rec, pb: Core.getPb(rec, cfg.wall),
+    stale: staleRec ? { rec: staleRec, pb: Core.getPb(staleRec, cfg.wall), dur: K.T_REC + 1.0 } : null };
+  app.mode = 'interactive'; app.playing = true; app.camAuto = false; syncButtons();
+}
+function interLoc() {
+  const I = app.inter, w = I.cfg.wall; let t = I.t, c0 = 0;
+  const common = { t: I.t, branch: 'interactive', src: I.cfg.src, playWall: w, wallShown: w, story: 0, seed: K.DEFAULT_SEED };
+  if (I.stale) {
+    if (t < I.stale.dur - 1e-9) {
+      const ph = t < K.T_REC ? { phase: 'playback', tPhase: t, phaseDur: K.T_REC } : { phase: 'focus', tPhase: t - K.T_REC, phaseDur: 1.0 };
+      return Object.assign(common, ph, { cycle: 0, type: 'stale', recWall: I.stale.rec.wall, rec: I.stale.rec, pb: I.stale.pb, tFocusAbs: K.T_REC });
+    }
+    t -= I.stale.dur; c0 = 1;
+  }
+  const c = Math.floor((t + 1e-9) / K.CYCLE_FULL), u = Math.max(0, t - c * K.CYCLE_FULL);
+  return Object.assign(common, Core.fullPhase(u), { cycle: c0 + c, type: 'full', recWall: w, rec: I.rec, pb: I.pb, tFocusAbs: I.t - u + K.T_FOCUS });
+}
+const sameSrc = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+function canCompare(loc) {
+  const p = app.prevRec;
+  return app.mode === 'interactive' && !!p && sameSrc(p.src, loc.src) && !Core.sameWall(p.wall, loc.playWall);
+}
+function beginDrag(id) {
+  const loc = app.lastLoc;
+  if (!loc || app.mode === 'title') return false;
+  app.drag = { id, cfg: { src: loc.src.slice(), wall: { off: loc.playWall.off, tilt: loc.playWall.tilt } }, cfg0: null, baseRec: loc.rec, srcMoved: false, dirty: true };
+  app.drag.cfg0 = JSON.stringify(app.drag.cfg);
+  killOrbitInertia(); app.camAuto = false; controls.enabled = false;
+  if (app.mode === 'external') { app.mode = 'auto'; startLoop(); }
+  syncButtons();
+  return true;
+}
+function dragSet(part) {            // part: { off?, tilt?, src? }
+  const d = app.drag; if (!d) return;
+  if (part.src) { d.cfg.src = Core.clampSrc(part.src, [d.cfg.wall]); d.srcMoved = d.srcMoved || !sameSrc(d.cfg.src, d.baseRec.src); }
+  if (part.off !== undefined || part.tilt !== undefined) {
+    d.cfg.wall = Core.clampWall({ off: part.off ?? d.cfg.wall.off, tilt: part.tilt ?? d.cfg.wall.tilt }, d.cfg.src);
+  }
+  d.dirty = true;
+}
+function endDrag() {
+  const d = app.drag; if (!d) return;
+  app.drag = null; controls.enabled = true; vis.rec = null;
+  if (JSON.stringify(d.cfg) === d.cfg0) return;             // 動かしていない
+  const wallChanged = !Core.sameWall(d.cfg.wall, d.baseRec.wall), canStale = !d.srcMoved && wallChanged;
+  if (canStale) app.prevRec = d.baseRec;
+  startInteractive(d.cfg, canStale && $('cStale').checked ? d.baseRec : null);
+}
+
+// ---- ポインタ：つまみを掴んでいる間は OrbitControls を止める
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), grab = { v: new THREE.Vector3(), mu: 0, ang: 0, n: new THREE.Vector3() };
+function setRay(e) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+}
+function pickHandle(e) {
+  if (!app.showUI || app.showTitle) return null;
+  // レイキャスト：ポインタのレイとつまみの球（半径 h.radius、ただし画面上 18px 相当を下限にする）の交差判定
+  const r = canvas.getBoundingClientRect(); setRay(e);
+  let best = null, bd = 1e9;
+  for (const h of handles) {
+    if (!screenOf(h.pos, r).ok) continue;
+    const ppm = r.height / (2 * Math.tan(camera.fov * DEG / 2) * camera.position.distanceTo(h.pos));   // その奥行きでの px/m
+    const rad = Math.max(h.radius, 18 / ppm), d = Math.sqrt(raycaster.ray.distanceSqToPoint(h.pos)) / rad;
+    if (d < 1 && d < bd) { bd = d; best = h; }
+  }
+  return best;
+}
+function axisParam(Q) {             // 直線 Q + μ·x̂ とポインタのレイの最近接 μ
+  const o = raycaster.ray.origin, d = raycaster.ray.direction, b = d.x, dd = d.x * (o.x - Q.x) + d.y * (o.y - Q.y) + d.z * (o.z - Q.z), e = o.x - Q.x, den = 1 - b * b;
+  return den < 1e-4 ? null : (e - b * dd) / den;
+}
+function tiltAngle(px, y) {         // 水平面 y 上で、回転軸から見たポインタの方位
+  const o = raycaster.ray.origin, d = raycaster.ray.direction;
+  if (Math.abs(d.y) < 1e-4) return null;
+  const t = (y - o.y) / d.y; if (t <= 0) return null;
+  const qx = o.x + d.x * t - px, qz = o.z + d.z * t;
+  return qz < 0.5 ? null : Math.atan2(-qx, qz) / DEG;
+}
+function planePoint(p0, out) {      // 画面に平行で p0 を通る平面とレイの交点
+  const o = raycaster.ray.origin, d = raycaster.ray.direction, den = d.dot(grab.n);
+  if (Math.abs(den) < 1e-5) return false;
+  out.copy(o).addScaledVector(d, v3.copy(p0).sub(o).dot(grab.n) / den);
+  return true;
+}
+const pA = new THREE.Vector3(), pB = new THREE.Vector3();
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const h = pickHandle(e);
+  if (!h || !beginDrag(h.id)) return;
+  const d = app.drag; setRay(e); canvas.setPointerCapture(e.pointerId);
+  d.pointer = e.pointerId; d.start = { src: d.cfg.src.slice(), off: d.cfg.wall.off, tilt: d.cfg.wall.tilt, pos: h.pos.clone() };
+  if (h.id === 'wall') grab.mu = axisParam(d.start.pos) ?? 0;
+  else if (h.id === 'tilt') grab.ang = tiltAngle(Core.makeGeom(d.cfg.wall).pivot[0], d.start.pos.y) ?? d.cfg.wall.tilt;
+  else { camera.getWorldDirection(grab.n); planePoint(d.start.pos, grab.v); }
+  canvas.style.cursor = 'grabbing'; e.preventDefault();
+}, { capture: true });
+canvas.addEventListener('pointermove', (e) => {
+  const d = app.drag;
+  if (!d || d.pointer !== e.pointerId) { const h = pickHandle(e); vis.hover = h ? h.id : null; canvas.style.cursor = h ? 'grab' : ''; return; }
+  setRay(e);
+  if (d.id === 'wall') { const mu = axisParam(d.start.pos); if (mu !== null) dragSet({ off: d.start.off + (mu - grab.mu) }); }
+  else if (d.id === 'tilt') { const a = tiltAngle(Core.makeGeom(d.cfg.wall).pivot[0], d.start.pos.y); if (a !== null) dragSet({ tilt: d.start.tilt + (a - grab.ang) }); }
+  else if (planePoint(d.start.pos, pA)) { pB.copy(d.start.pos).add(pA).sub(grab.v); dragSet({ src: [pB.x, pB.y, pB.z] }); }
+});
+function pointerEnd(e) {
+  const d = app.drag;
+  if (!d || d.pointer !== e.pointerId) return;
+  try { canvas.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+  canvas.style.cursor = ''; endDrag();
+}
+canvas.addEventListener('pointerup', pointerEnd); canvas.addEventListener('pointercancel', pointerEnd);
+
+const orbit = new OrbitControls(camera, canvas);
+orbit.enableDamping = true; orbit.dampingFactor = 0.08; orbit.minDistance = 6; orbit.maxDistance = 150; orbit.target.copy(CAM_TARGET);
+Object.defineProperty(controls, 'enabled', { get: () => orbit.enabled, set: (v) => { orbit.enabled = v; } });
+orbit.addEventListener('start', () => { if (app.mode !== 'title') { app.camAuto = false; syncButtons(); } });
+
+// ---- スライダー（つまみと同じ操作を数値で）
+const sliders = { off: $('sOff'), tilt: $('sTilt'), x: $('sX'), y: $('sY'), z: $('sZ') };
+function syncSliders(src, wall) {
+  const set = (el, out, v, txt) => { if (document.activeElement !== el || !app.drag) { const s = String(v); if (el.value !== s) el.value = s; } setText(out, txt); };
+  set(sliders.off, 'oOff', wall.off.toFixed(2), `${wall.off >= 0 ? '+' : ''}${wall.off.toFixed(2)} m`);
+  set(sliders.tilt, 'oTilt', wall.tilt.toFixed(1), `${wall.tilt >= 0 ? '+' : ''}${wall.tilt.toFixed(1)}°`);
+  set(sliders.x, 'oX', src[0].toFixed(2), `${src[0].toFixed(2)} m`); set(sliders.y, 'oY', src[1].toFixed(2), `${src[1].toFixed(2)} m`); set(sliders.z, 'oZ', src[2].toFixed(2), `${src[2].toFixed(2)} m`);
+}
+for (const [key, el] of Object.entries(sliders)) {
+  el.addEventListener('input', () => {
+    if (!app.drag && !beginDrag('slider')) return;
+    const d = app.drag, v = parseFloat(el.value);
+    if (key === 'off') dragSet({ off: v }); else if (key === 'tilt') dragSet({ tilt: v });
+    else { const s = d.cfg.src.slice(); s[{ x: 0, y: 1, z: 2 }[key]] = v; dragSet({ src: s }); }
+  });
+  el.addEventListener('change', () => { if (app.drag && app.drag.id === 'slider') endDrag(); });
+}
+
+// ============================================================ ループ・モード
+let lastNow = performance.now(), looping = false;
+function frame() {
+  if (app.drag) applyPreview();
+  else applyLoc(app.mode === 'title' ? Core.locate(K.T_FOCUS) : app.mode === 'interactive' ? interLoc() : Core.locate(app.t));
+  if (app.camAuto) setCameraAuto(app.mode === 'title' ? K.T_FOCUS : app.t); else { orbit.update(); camera.updateMatrixWorld(); }
+  billboards(); updateTags();
+  renderer.render(scene, camera);
+}
+function tick() {
+  const now = performance.now(), dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000)); lastNow = now;
+  if (app.playing && !app.drag) {
+    if (app.mode === 'auto') {
+      app.t += dt;
+      const loc = app.lastLoc;                       // 次のサイクルの録音・波面・逆再生を、余韻の間に 1 フレーム 1 段ずつ先に計算しておく
+      if (loc && loc.phase === 'focus' && loc.tPhase > 0.3) {
+        if (tick.warmFor !== loc.tFocusAbs) { tick.warmFor = loc.tFocusAbs; tick.stage = 0; }
+        if (tick.stage < 3) {
+          const p = Core.plan(loc.t - loc.u + loc.cycleDur + 0.01), rec = Core.getRec(p.src, p.recWall);
+          if (tick.stage === 1) void rec.front; else if (tick.stage === 2) Core.getPb(rec, p.playWall);
+          tick.stage++;
+        }
+      }
+    } else if (app.mode === 'interactive') app.inter.t += dt;
+  }
+  frame();
+}
+function startLoop() { if (!looping) { looping = true; lastNow = performance.now(); renderer.setAnimationLoop(tick); } }
+function stopLoop() { looping = false; renderer.setAnimationLoop(null); }
+function setTitle(on) { app.showTitle = !!on; $('title').classList.toggle('off', !on); }
+function setUI(on) {
+  app.showUI = !!on; $('hud').classList.toggle('off', !on); handleGroup.visible = !!on;
+  if (on) { cache.clear(); vis.miniPb = null; resizeHud(); }
+}
+function syncButtons() {
+  $('bPause').textContent = app.playing ? '一時停止' : '再生';
+  $('bCam').textContent = app.camAuto ? 'カメラ自動 ✓' : 'カメラ自動';
+}
+function userUI(on) { setUI(on); document.body.classList.toggle('uihidden', !on); if (!looping) renderer.render(scene, camera); }
+function start() { killOrbitInertia(); document.body.classList.remove('instant', 'uihidden'); setTitle(false); setUI(true); app.mode = 'auto'; app.t = 0; app.playing = true; app.camAuto = true; app.inter = null; app.drag = null; syncButtons(); startLoop(); }
+function reset() {
+  app.inter = null; app.drag = null; app.prevRec = null; controls.enabled = true; vis.rec = null;
+  killOrbitInertia();
+  app.mode = 'auto'; app.t = 0; app.playing = true; app.camAuto = true;
+  document.body.classList.remove('instant', 'uihidden');
+  setTitle(false); setUI(true); syncButtons(); startLoop(); frame();
+  return Core.getState(0);
+}
+function renderAt(t, params = {}) {
+  stopLoop(); app.mode = 'external'; app.drag = null; app.inter = null; controls.enabled = true;
+  document.body.classList.add('instant');                 // 外部レンダーではフェードを待たない
+  document.body.classList.remove('uihidden');
+  setTitle(!!params.showTitle);
+  setUI(params.showUI === undefined ? !params.showTitle : !!params.showUI);
+  const loc = Core.locate(t, params);
+  app.t = loc.t;
+  const st = applyLoc(loc);
+  if (params.camera) setCameraExplicit(params.camera); else setCameraAuto(loc.t);
+  billboards(); updateTags();
+  renderer.render(scene, camera);
+  return st;
+}
+
+$('title').addEventListener('click', start);
+$('bPause').addEventListener('click', () => { app.playing = !app.playing; syncButtons(); });
+$('bReset').addEventListener('click', reset);
+$('bCam').addEventListener('click', () => { killOrbitInertia(); app.camAuto = !app.camAuto; syncButtons(); });
+$('bUI').addEventListener('click', () => userUI(false));
+$('bShowUI').addEventListener('click', () => userUI(true));
+$('bRerec').addEventListener('click', () => {
+  const loc = app.lastLoc; if (!loc) return;
+  startInteractive({ src: loc.src.slice(), wall: { off: loc.playWall.off, tilt: loc.playWall.tilt } }, null);
+});
+$('bStale').addEventListener('click', () => {
+  const loc = app.lastLoc; if (!loc || !canCompare(loc)) return;
+  startInteractive({ src: loc.src.slice(), wall: { off: loc.playWall.off, tilt: loc.playWall.tilt } }, app.prevRec);
+});
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;         // Ctrl+R などブラウザの操作は奪わない
+  const onCtl = e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement;
+  if (app.showTitle) { if (!onCtl && (e.key === ' ' || e.key === 'Enter')) { start(); e.preventDefault(); } return; }
+  if (e.key === ' ') { if (onCtl) return; app.playing = !app.playing; syncButtons(); e.preventDefault(); }
+  else if (e.key === 'r' || e.key === 'R') reset();
+  else if (e.key === 'h' || e.key === 'H') userUI(!app.showUI);
+});
+
+function resizeHud() {
+  rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 14;
+  sizeCanvas(irCv); vis.miniPb = null; cache.delete('head');
+}
+function resize() {
+  const w = Math.max(2, innerWidth), h = Math.max(2, innerHeight);
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(dpr); renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  const db = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.set(db.x / 2, db.y / 2); U.uScale.value = db.y / (2 * Math.tan(camera.fov * DEG / 2)); U.uPx.value = dpr;
+  bg.material.uniforms.uAspect.value = camera.aspect;
+  for (const L of [linesA, linesB]) L.u.uWidth.value = 1.25 * dpr;
+  for (const P of [ptsFront, ptsCap, ptsBundle, ptsHalo]) P.u.uMinPx.value = 1.6 * dpr;
+  resizeHud();
+  if (!looping && app.lastLoc) { if (app.mode === 'external') setCameraAuto(app.t); renderer.render(scene, camera); }
+}
+addEventListener('resize', resize);
+
+// ============================================================ TB 口
+const api = {
+  getState: (t, params) => Core.getState(t, params),
+  renderAt, reset, start,
+  schedule: (params) => Core.schedule(params),
+  verify: (params) => Core.verify(params),
+  play() { if (app.mode === 'external') app.mode = 'auto'; app.playing = true; syncButtons(); startLoop(); },
+  pause() { app.playing = false; syncButtons(); },
+  seek(t) { app.inter = null; app.mode = 'auto'; app.t = Math.max(0, +t || 0); if (!looping) frame(); return Core.getState(app.t); },
+  liveState: () => app.lastState,
+  handleScreenPos(id) { const h = handles.find((x) => x.id === id), r = canvas.getBoundingClientRect(), s = screenOf(h.pos, r); return { x: s.x + r.left, y: s.y + r.top }; },
+  info: () => ({ three: THREE.REVISION, mode: app.mode, playing: app.playing, t: app.t, errors: errors.slice(),
+    controlsEnabled: orbit.enabled, cameraAuto: app.camAuto, cameraPos: camera.position.toArray(), showUI: app.showUI, showTitle: app.showTitle,
+    drag: app.drag ? { id: app.drag.id, src: app.drag.cfg.src.slice(), wall: { ...app.drag.cfg.wall }, pathCount: app.drag.paths ? app.drag.paths.length : null,
+      specularMaxErrDeg: app.drag.spec ?? null, staleArrSpreadPct: app.drag.staleStats ? app.drag.staleStats.arrSpreadPct : null, staleMeanMissDist: app.drag.staleStats ? app.drag.staleStats.meanMissDist : null } : null,
+    interactive: app.inter ? { t: app.inter.t, stalePending: !!app.inter.stale && app.inter.t < app.inter.stale.dur, src: app.inter.cfg.src.slice(), wall: { ...app.inter.cfg.wall } } : null,
+    render: { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, points: renderer.info.render.points, lines: renderer.info.render.lines },
+    batches: { pathLineSegments: linesA.n, replayLineSegments: linesB.n, wavefrontPoints: K.N_FRONT, bundlePoints: vis.pb ? vis.pb.bundles.n : 0, capPoints: vis.pb ? vis.pb.caps.n : 0, ripples: ripA.n + ripB.n },
+    gpu: (() => { const g = renderer.getContext(), x = g.getExtension('WEBGL_debug_renderer_info'); return x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : 'n/a'; })() }),
+  constants: K,
+};
+window.TB = Object.assign(window.TB || {}, api);
+window.TB.TimeReversalFocus = api;
+
+resize(); syncButtons();
+frame();                 // タイトルカードの背景＝集束の瞬間（t_focus）を最初のフレームから出す
+startLoop();
+window.__trfReady = true;
+console.log(`[逆再生の焦点] three r${THREE.REVISION} / c = ${K.C_REAL} m/s shown at ${K.C_VIS} m/s (x${K.SLOW.toFixed(1)}) / TB ready`);
+</script>
+</body>
+</html>
